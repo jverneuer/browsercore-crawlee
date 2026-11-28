@@ -95,8 +95,8 @@ One browsersmith `FetchClient` per client instance; no additional queuing. Crawl
 
 | Export | Kind | Purpose |
 | --- | --- | --- |
-| `BrowsersmithHttpClient` | class | The Crawlee HTTP client (extends `BaseHttpClient`) |
-| `BrowsersmithHttpClientOptions` | interface | `profile` (`ProfileId \| "auto"`), `timeoutMs`, `maxRedirects`, `ignoreTlsErrors`, `logger`, `platform`, `transportFactory` |
+| `BrowsersmithHttpClient` | class | The Crawlee HTTP client (extends `BaseHttpClient`); call `close()` when done to release browsersmith's pooled connections |
+| `BrowsersmithHttpClientOptions` | interface | `profile` (`ProfileId \| "auto"`, default `"auto"`), `timeoutMs` (default: browsersmith's 30 000 ms), `maxRedirects` (default 20; only in play when redirect following is delegated to browsersmith, i.e. a direct `fetch` with `redirect: "follow"`), `ignoreTlsErrors`, `logger`, `platform` (default: browsersmith's Node singleton), `transportFactory` |
 | `ProfileSelection` | type alias | `ProfileId \| "auto"` |
 | `InertCookieJar` | class | The stateless jar handed to browsersmith, keeping its cookie engine out of Crawlee's cookie path |
 | `resolveProfileId()` | function | Pure fingerprint → profile mapping |
@@ -123,7 +123,7 @@ Local `node:http` fixture servers drive a **real `CheerioCrawler`** and direct `
 
 | Scenario | Stock-client twin |
 | --- | --- |
-| 301/302/303/307/308 semantics (incl. 303 POST→GET + body drop, non-POST body replay, multi-hop chains | yes |
+| 301/302/303/307/308 semantics (incl. 303 POST→GET + body drop, non-POST body replay, multi-hop chains) | yes |
 | Cross-origin redirect credential stripping; same-origin credentials kept | yes |
 | Cookie interop both directions: jar → `cookie` header, multi `Set-Cookie` → jar (getSetCookie path), merge precedence, redirect-hop jar updates | yes |
 | Timeout + AbortSignal abort (pre-aborted, mid-request, timeoutMillis) | yes |
@@ -131,7 +131,7 @@ Local `node:http` fixture servers drive a **real `CheerioCrawler`** and direct `
 | HEAD requests | yes |
 | Keep-alive reuse across sequential requests | yes |
 | gzip/br round-trip | yes, both directions, through the transport seam (see note) |
-| `proxyUrl` mapping: `http` CONNECT + `socks5h` through local in-process proxies; bad scheme → typed `ProxyConfigError` | n/a (`FetchHttpClient` documents itself as not supporting proxying |
+| `proxyUrl` mapping: `http` CONNECT + `socks5h` through local in-process proxies; bad scheme → typed `ProxyConfigError` | n/a (`FetchHttpClient` documents itself as not supporting proxying) |
 | End-to-end `CheerioCrawler` redirect chains + session-cookie carry | yes |
 
 > **gzip note:** the transport seam's HTTP/1.1 branch threads the platform decompression provider since @browsercore/fetch 0.2.22 (fetch#76). Before that, a compressed response through the seam failed with a typed `ContentEncodingError`. The offline gzip/br twins above therefore prove response-side decompression for browsersmith on the same fixtures as the stock client, and the live integration suite keeps proving it on the real TLS path.
@@ -147,7 +147,7 @@ Run locally: `npm run test:fingerprint-live` (or `FINGERPRINT_LIVE=1` / `BROWSER
 
 ### Layer 3: blocking canary (`tests/blocking-canary.live.test.ts`, NOT in CI)
 
-A runnable comparison artifact for manual/scheduled runs: **two** requests to `tls.peet.ws/api/all`, one through Node's default client (`fetch`/undici, the stack `FetchHttpClient` uses) and one through `BrowsersmithHttpClient`, printing the observed JA4 + Akamai h2 fingerprints side by side. The only hard assertions are on our side (the exact goldens); undici's non-browser fingerprint is *documented, not asserted*: coupling the suite to Node's TLS build would be exactly the kind of flaky claim the canary exists to avoid.
+A runnable comparison artifact for manual/scheduled runs: **two** requests to `tls.peet.ws/api/all`, one through Node's default client (`fetch`/undici, the stack `FetchHttpClient` uses) and one through `BrowsersmithHttpClient`, printing the observed JA4 + Akamai h2 fingerprints side by side. The only hard assertions on exact fingerprint values are on our side (the exact goldens); undici's non-browser fingerprint is *documented, not pinned*: coupling the suite to Node's TLS build would be exactly the kind of flaky claim the canary exists to avoid.
 
 ```bash
 npm run canary
@@ -171,9 +171,9 @@ How to read it: the browsersmith column must show the golden browser values (tha
 
 Zero native dependencies: the TLS stack is pure TypeScript over Node's crypto primitives.
 
-Floors track the **platform-v2 stack** (canonical `Clock`, optional `Platform`/engine injection from `@browsercore/contracts`, assembled by [browsersmith](https://github.com/jverneuer/browsersmith)): `browsersmith ^0.0.20`, `@browsercore/fetch ^0.2.25`, `@browsercore/transport ^0.2.10`.
+Floors track the **platform-v2 stack** (canonical `Clock`, optional `Platform`/engine injection from `@browsercore/contracts`, assembled by [browsersmith](https://github.com/jverneuer/browsersmith)): `browsersmith ^0.0.21`, `@browsercore/fetch ^0.2.25`, `@browsercore/transport ^0.2.10`.
 
-> **Dev-tree note:** browsersmith 0.0.20 imports `serializeJar` (added in `@browsercore/cookies` 0.2.2) but declares only `^0.2.0`, so a dev tree that also pins an older exact cookies (this repo's `@browsercore/testing` devDependency does) can shadow it with a 0.2.0/0.2.1 hoist and crash browsersmith at import. This repo's `overrides` pins `@browsercore/cookies` to `^0.2.3` for its own install; the override is install-time only and never affects consumers.
+> **Dev-tree note:** browsersmith 0.0.20 imported `serializeJar` (added in `@browsercore/cookies` 0.2.2) while declaring only `^0.2.0`, so a dev tree that also pinned an older exact cookies could shadow it with a 0.2.0/0.2.1 hoist and crash browsersmith at import; the floor `browsersmith ^0.0.21` declares `@browsercore/cookies ^0.2.3` itself. This repo's `overrides` pins `@browsercore/cookies` to `^0.2.3` for its own install; the override is install-time only and never affects consumers.
 
 ## Position in BrowserCore
 
@@ -194,7 +194,8 @@ Contributions are welcome: bug reports, reproductions, docs and code alike. Star
 
 ## License
 
-MIT---
+MIT
+---
 
 <div align="center">
 
