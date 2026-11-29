@@ -216,17 +216,18 @@ describe("body drain — chunk shapes through the client", () => {
         const { server, recorded } = await startRecordingServer();
         const handle = clientFor("browsersmith");
         // An Int16Array VIEW over a wider buffer, with a byte offset: the drain
-        // must take exactly the view's bytes (endianness is the platform's —
-        // both layouts decode to the same two numbers).
+        // must take exactly the view's bytes in memory. The expectation is
+        // computed from the view itself, so the assertion holds on either
+        // endianness without weakening to "one of two values".
         try {
             const wider = new Int16Array([0x0001, 0x0102, 0x0304, 0x0005]);
             const window = wider.subarray(1, 3);
+            const expectedHex = Buffer.from(window.buffer, window.byteOffset, window.byteLength).toString("hex");
             const response = await handle.client.sendRequest(
                 postWithStreamBody(`http://127.0.0.1:${server.port}/record`, [window]),
             );
             expect(response.status).toBe(200);
-            const hex = recorded.at(-1)?.bodyHex;
-            expect(hex === "01020304" || hex === "02010403").toBe(true);
+            expect(recorded.at(-1)?.bodyHex).toBe(expectedHex);
         } finally {
             await handle.close();
             await server.close();
@@ -276,7 +277,70 @@ describe("body drain — chunk shapes through the client", () => {
         }
     });
 
-    it("an empty body stream sends zero bytes", async () => {
+    it("encodes a lone surrogate as U+FFFD, like stock's per-chunk UTF-8 write", async () => {
+        const { server, recorded } = await startRecordingServer();
+        const handle = clientFor("browsersmith");
+        try {
+            const response = await handle.client.sendRequest(
+                postWithStreamBody(`http://127.0.0.1:${server.port}/record`, ["x=\ud800"]),
+            );
+            expect(response.status).toBe(200);
+            expect(recorded.at(-1)?.bodyHex).toBe(Buffer.from("x=\uFFFD", "utf8").toString("hex"));
+        } finally {
+            await handle.close();
+            await server.close();
+        }
+    });
+
+    it("encodes a surrogate pair split across two chunks per chunk — two U+FFFD, matching stock", async () => {
+        const { server, recorded } = await startRecordingServer();
+        const handle = clientFor("browsersmith");
+        try {
+            // The high and low halves of the U+1F600 pair arrive as separate
+            // chunks; each is encoded on its own, so stock's chunked write and
+            // this drain both produce two replacement characters.
+            const response = await handle.client.sendRequest(
+                postWithStreamBody(`http://127.0.0.1:${server.port}/record`, ["\ud83d", "\ude00"]),
+            );
+            expect(response.status).toBe(200);
+            expect(recorded.at(-1)?.bodyHex).toBe(Buffer.from("\uFFFD\uFFFD", "utf8").toString("hex"));
+        } finally {
+            await handle.close();
+            await server.close();
+        }
+    });
+
+    it("encodes CJK and astral-plane characters as UTF-8", async () => {
+        const { server, recorded } = await startRecordingServer();
+        const handle = clientFor("browsersmith");
+        try {
+            const response = await handle.client.sendRequest(
+                postWithStreamBody(`http://127.0.0.1:${server.port}/record`, ["日", "本語", "𝕏"]),
+            );
+            expect(response.status).toBe(200);
+            expect(recorded.at(-1)?.bodyHex).toBe(Buffer.from("日本語𝕏", "utf8").toString("hex"));
+        } finally {
+            await handle.close();
+            await server.close();
+        }
+    });
+
+    it("an empty string chunk contributes zero bytes", async () => {
+        const { server, recorded } = await startRecordingServer();
+        const handle = clientFor("browsersmith");
+        try {
+            const response = await handle.client.sendRequest(
+                postWithStreamBody(`http://127.0.0.1:${server.port}/record`, ["", "tail"]),
+            );
+            expect(response.status).toBe(200);
+            expect(recorded.at(-1)?.bodyHex).toBe(Buffer.from("tail", "utf8").toString("hex"));
+        } finally {
+            await handle.close();
+            await server.close();
+        }
+    });
+
+    it("an empty body stream sends zero bytes, framed as content-length: 0 — not as an absent body", async () => {
         const { server, recorded } = await startRecordingServer();
         const handle = clientFor("browsersmith");
         try {
@@ -284,7 +348,13 @@ describe("body drain — chunk shapes through the client", () => {
                 postWithStreamBody(`http://127.0.0.1:${server.port}/record`, []),
             );
             expect(response.status).toBe(200);
-            expect(recorded.at(-1)?.bodyHex).toBe("");
+            const seen = recorded.at(-1);
+            expect(seen?.bodyHex).toBe("");
+            // The stream is a BODY — it must be framed as one (content-length
+            // 0), exactly the opposite of a null body carrying no
+            // content-length header at all.
+            expect(seen?.headers["content-length"]).toBe("0");
+            expect(seen?.headers["transfer-encoding"]).toBeUndefined();
         } finally {
             await handle.close();
             await server.close();
@@ -310,7 +380,7 @@ describe("body drain — chunk shapes through the client", () => {
         }
     });
 
-    it("a POST with no body sends no bytes", async () => {
+    it("a POST with no body sends no bytes and carries no content-length header", async () => {
         const { server, recorded } = await startRecordingServer();
         const handle = clientFor("browsersmith");
         try {
@@ -318,14 +388,20 @@ describe("body drain — chunk shapes through the client", () => {
                 new Request(`http://127.0.0.1:${server.port}/record`, { method: "POST" }),
             );
             expect(response.status).toBe(200);
-            expect(recorded.at(-1)?.bodyHex).toBe("");
+            const seen = recorded.at(-1);
+            expect(seen?.bodyHex).toBe("");
+            // A null body is an ABSENT body — no content-length, no
+            // transfer-encoding, unlike the empty body stream's
+            // content-length: 0 framing.
+            expect(seen?.headers["content-length"]).toBeUndefined();
+            expect(seen?.headers["transfer-encoding"]).toBeUndefined();
         } finally {
             await handle.close();
             await server.close();
         }
     });
 
-    it("a GET carries no body", async () => {
+    it("a GET carries no body and no content-length header", async () => {
         const { server, recorded } = await startRecordingServer();
         const handle = clientFor("browsersmith");
         try {
@@ -333,8 +409,10 @@ describe("body drain — chunk shapes through the client", () => {
                 new Request(`http://127.0.0.1:${server.port}/record`),
             );
             expect(response.status).toBe(200);
-            expect(recorded.at(-1)?.method).toBe("GET");
-            expect(recorded.at(-1)?.bodyHex).toBe("");
+            const seen = recorded.at(-1);
+            expect(seen?.method).toBe("GET");
+            expect(seen?.bodyHex).toBe("");
+            expect(seen?.headers["content-length"]).toBeUndefined();
         } finally {
             await handle.close();
             await server.close();
@@ -373,6 +451,127 @@ describe("body drain — chunk shapes through the client", () => {
             );
             expect(after.status).toBe(200);
             expect(recorded).toHaveLength(1);
+        } finally {
+            await handle.close();
+            await server.close();
+        }
+    });
+});
+
+describe("body drain — rejects chunks it cannot convert to bytes", () => {
+    /**
+     * The reviewer's scenario end to end: `sendRequest({ body: someTypedArray })`
+     * makes crawlee's `Readable.from(...)` iterate the array ELEMENT-wise, so
+     * the Request's body stream carries NUMBER chunks. A number cannot become
+     * bytes — the request must reject with a TypeError naming the type before
+     * anything reaches the wire (never a silently empty/truncated body), and
+     * the client must remain usable.
+     */
+    it("a number chunk through the crawler context (Uint8Array body) rejects with a TypeError naming 'number'", async () => {
+        const { server, recorded } = await startRecordingServer();
+        const handle = clientFor("browsersmith");
+        const crawlerErrors: string[] = [];
+        try {
+            const requestManager = await RequestQueue.open("bodies-number-chunks", {
+                configuration: freshCrawlerConfiguration(),
+            });
+            const crawler = new BasicCrawler({
+                configuration: freshCrawlerConfiguration(),
+                httpClient: handle.client,
+                requestManager,
+                maxRequestRetries: 0,
+                maxConcurrency: 1,
+                async requestHandler({ sendRequest }) {
+                    try {
+                        await sendRequest({
+                            url: `http://127.0.0.1:${server.port}/record`,
+                            method: "POST",
+                            headers: new Headers({ "content-type": "application/x-www-form-urlencoded" }),
+                            body: new Uint8Array([1, 2, 3, 4, 5, 6]) as unknown as Readable,
+                        });
+                    } catch (error) {
+                        const err = error as Error;
+                        crawlerErrors.push(`${err?.name ?? "Error"}: ${String(err?.message ?? err)}`);
+                    }
+                },
+            });
+            await crawler.run([`http://127.0.0.1:${server.port}/crawl`]);
+
+            expect(crawlerErrors).toHaveLength(1);
+            expect(crawlerErrors[0]).toContain("TypeError");
+            expect(crawlerErrors[0]).toContain("number");
+            // The rejected drain never opened a connection.
+            expect(recorded).toHaveLength(0);
+            // The same client is still fully usable.
+            const after = await handle.client.sendRequest(
+                new Request(`http://127.0.0.1:${server.port}/record`),
+            );
+            expect(after.status).toBe(200);
+            expect(recorded).toHaveLength(1);
+        } finally {
+            await handle.close();
+            await server.close();
+        }
+    });
+
+    it("a plain object chunk rejects with a TypeError naming the type, nothing on the wire, client usable", async () => {
+        const { server, recorded } = await startRecordingServer();
+        const handle = clientFor("browsersmith");
+        try {
+            const error = await handle.client
+                .sendRequest(
+                    postWithStreamBody(`http://127.0.0.1:${server.port}/record`, [{ chunk: "not bytes" }]),
+                )
+                .then(() => null, (e: unknown) => e);
+            expect(error).toBeInstanceOf(TypeError);
+            expect((error as TypeError).message).toContain("Object");
+            expect(recorded).toHaveLength(0);
+            const after = await handle.client.sendRequest(
+                new Request(`http://127.0.0.1:${server.port}/record`),
+            );
+            expect(after.status).toBe(200);
+            expect(recorded).toHaveLength(1);
+        } finally {
+            await handle.close();
+            await server.close();
+        }
+    });
+
+    it("a null chunk rejects with a TypeError naming 'null', nothing on the wire, client usable", async () => {
+        const { server, recorded } = await startRecordingServer();
+        const handle = clientFor("browsersmith");
+        try {
+            const error = await handle.client
+                .sendRequest(
+                    postWithStreamBody(`http://127.0.0.1:${server.port}/record`, [null]),
+                )
+                .then(() => null, (e: unknown) => e);
+            expect(error).toBeInstanceOf(TypeError);
+            expect((error as TypeError).message).toContain("null");
+            expect(recorded).toHaveLength(0);
+            const after = await handle.client.sendRequest(
+                new Request(`http://127.0.0.1:${server.port}/record`),
+            );
+            expect(after.status).toBe(200);
+            expect(recorded).toHaveLength(1);
+        } finally {
+            await handle.close();
+            await server.close();
+        }
+    });
+
+    it("an undefined chunk rejects with a TypeError naming 'undefined'", async () => {
+        const { server, recorded } = await startRecordingServer();
+        const handle = clientFor("browsersmith");
+        try {
+            const error = await handle.client
+                .sendRequest(
+                    postWithStreamBody(`http://127.0.0.1:${server.port}/record`, [undefined]),
+                )
+                .then(() => null, (e: unknown) => e);
+            expect(error).toBeInstanceOf(TypeError);
+            expect((error as TypeError).message).toContain("undefined");
+            expect(recorded).toHaveLength(0);
         } finally {
             await handle.close();
             await server.close();
