@@ -1,6 +1,6 @@
 # Contributing to browsercore-crawlee
 
-Thanks for your interest in contributing! `@browsercore/crawlee` is part of the **BrowserCore** family — a browser-identical HTTP/TLS/QUIC stack for TypeScript. This package sits at **layer 2** of the family's dependency graph.
+Thanks for your interest in contributing! `@browsercore/crawlee` is part of the **BrowserCore** family — a browser-identical HTTP/TLS/QUIC stack for TypeScript. This package sits at **layer 5** of the family's dependency graph.
 
 Crawlee integration — impersonated scraping via BrowsersmithHttpClient.
 
