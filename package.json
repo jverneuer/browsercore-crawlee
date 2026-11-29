@@ -1,6 +1,6 @@
 {
     "name": "@browsercore/crawlee",
-    "version": "0.2.5",
+    "version": "0.2.6",
     "description": "Crawlee HTTP client backed by browsersmith — browser-identical TLS/HTTP2 fingerprints, proxy rotation, zero native deps.",
     "keywords": [
         "crawlee",
@@ -51,17 +51,17 @@
         "lint": "oxlint --type-aware src/"
     },
     "dependencies": {
-        "@browsercore/fetch": "^0.2.29",
+        "@browsercore/fetch": "^0.2.31",
         "@browsercore/transport": "^0.2.10",
-        "browsersmith": "^0.0.25"
+        "browsersmith": "^0.0.26"
     },
     "peerDependencies": {
         "@crawlee/http-client": ">=4.0.0-rc.0 <5"
     },
     "devDependencies": {
         "@browsercore/dev": "0.2.0",
-        "@browsercore/http2": "0.2.17",
-        "@browsercore/testing": "0.2.12",
+        "@browsercore/http2": "0.2.19",
+        "@browsercore/testing": "0.2.14",
         "@crawlee/http-client": "4.0.0-rc.2",
         "@types/node": "^26.1.2",
         "@vitest/coverage-v8": "^4.1.10",
