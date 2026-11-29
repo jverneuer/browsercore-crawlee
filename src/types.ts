@@ -8,6 +8,7 @@
  */
 
 import type { CrawleeLogger } from "@crawlee/types";
+import type { TlsPolicy } from "@browsercore/fetch";
 import type { ProfileId } from "@browsercore/profiles";
 import type { Platform } from "browsersmith";
 import type { Transport } from "@browsercore/transport";
@@ -60,6 +61,48 @@ export interface BrowsersmithHttpClientOptions {
      * its first crawl instead of on every request.
      */
     readonly ignoreTlsErrors?: boolean;
+    /**
+     * Certificate-verification policy applied to every TLS connection the
+     * client dials — the {@link TlsPolicy} surface `@browsercore/fetch`
+     * documents for callers, threaded verbatim to the underlying client and
+     * in effect on every request it sends (direct requests, redirect hops,
+     * proxied tunnels alike).
+     *
+     * - `certificateVerification`: `"chrome"` (the default — browser-grade
+     *   validation against the platform root store), `"custom"` (validation
+     *   against the policy's own anchor store), or `"none"` (skip every
+     *   certificate check).
+     * - `certificatePolicy`: the sub-policy of the `"chrome"`/`"custom"`
+     *   modes (its `trustAnchors` override the platform root store for the
+     *   connection).
+     * - `trustAnchors`: raw DER-encoded root certificates as `Uint8Array`s.
+     *
+     * The option is validated and resolved ONCE at construction: a key
+     * outside the policy surface (in particular a fingerprint-owning field
+     * like `profile` or cipher suites — those stay owned by the browser
+     * profile) or an invalid `certificateVerification` value throws
+     * `InvalidTlsPolicyError` before any I/O, and nothing inside the policy
+     * is silently ignored. The stored policy is a frozen copy — mutating the
+     * caller's object or buffers afterwards never changes what later
+     * connections verify. `certificateVerification: "none"` skips every
+     * certificate check and cannot carry `tls.trustAnchors`; that
+     * combination throws here. (A `certificatePolicy` beside `"none"` stays
+     * the TLS layer's own typed option error, raised when the connection is
+     * dialed — the same division @browsercore/fetch applies.)
+     *
+     * This is distinct from {@link BrowsersmithHttpClientOptions.ignoreTlsErrors}:
+     * that flag asks for MITM-transparent verification skipping and is a
+     * typed error; `tls` is the supported way to steer certificate policy.
+     *
+     * @example
+     * ```ts
+     * // Trust a private CA for a corporate origin:
+     * new BrowsersmithHttpClient({ tls: { trustAnchors: [derOfPrivateRoot] } });
+     * // Disable verification for a specific scraping target:
+     * new BrowsersmithHttpClient({ tls: { certificateVerification: "none" } });
+     * ```
+     */
+    readonly tls?: TlsPolicy;
     /**
      * Crawlee logger, passed to `BaseHttpClient` for cookie-application
      * warnings and available to subclasses.

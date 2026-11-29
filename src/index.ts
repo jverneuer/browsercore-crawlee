@@ -13,10 +13,18 @@
  */
 
 export { BrowsersmithHttpClient, InertCookieJar } from "./client.js";
-export { IgnoreTlsErrorsUnsupportedError, UnsupportedHttpMethodError, BrowsersmithHttpClientError } from "./errors.js";
+export {
+    IgnoreTlsErrorsUnsupportedError,
+    InvalidTlsPolicyError,
+    UnsupportedHttpMethodError,
+    BrowsersmithHttpClientError,
+} from "./errors.js";
 export { resolveProfileId } from "./profile.js";
 export { toCrawleeResponse } from "./response.js";
 export type { BrowsersmithHttpClientOptions, ProfileSelection } from "./types.js";
+// The certificate-policy surface of the `tls` option — re-exported so callers
+// can type a policy without importing @browsercore/fetch directly.
+export type { TlsPolicy } from "@browsercore/fetch";
 
 // Re-exports for error matching without importing the underlying stacks —
 // the same convenience browsersmith's entrypoint provides over @browsercore/*.

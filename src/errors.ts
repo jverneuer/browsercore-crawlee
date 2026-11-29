@@ -109,3 +109,37 @@ export class UnsupportedHttpMethodError extends BrowsersmithHttpClientError {
         this.method = method;
     }
 }
+
+/**
+ * The `tls` certificate-policy option is malformed.
+ *
+ * Raised at construction, before any I/O, for exactly the misconfigurations
+ * the underlying stacks would otherwise lose or defer: a key outside the
+ * certificate-policy surface (`certificateVerification`,
+ * `certificatePolicy`, `trustAnchors` — in particular a fingerprint-owning
+ * field like `profile` or cipher suites, which stay owned by the browser
+ * profile and must not be overridable through `tls`), a
+ * `certificateVerification` value outside `"none" | "chrome" | "custom"`,
+ * a trust-anchor entry that is not a `Uint8Array` of raw DER bytes (or is
+ * empty), or `certificateVerification: "none"` carrying trust anchors (a
+ * contradiction — "none" skips every certificate check, so there is nothing
+ * for anchors to feed).
+ *
+ * Mirrors `@browsercore/fetch`'s own `tls` validation, raised under this
+ * package's config-error convention so callers match on one error family.
+ *
+ * @since 0.2.8
+ */
+export class InvalidTlsPolicyError extends BrowsersmithHttpClientError {
+    public override readonly kind = "InvalidTlsPolicyError" as const;
+
+    /**
+     * @param message - Human-readable description naming the offending option
+     *   path (e.g. `tls.profile`, `tls.trustAnchors[0]`).
+     * @param details - Structured metadata: the rejected `key`,
+     *   `certificateVerification` value, or anchor `index`.
+     */
+    constructor(message: string, details: HttpClientErrorDetails = {}) {
+        super(message, details);
+    }
+}

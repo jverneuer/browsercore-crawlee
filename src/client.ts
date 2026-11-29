@@ -35,6 +35,7 @@
  */
 
 import { BaseHttpClient, type CustomFetchOptions } from "@crawlee/http-client";
+import type { TlsPolicy } from "@browsercore/fetch";
 import type { Cookie, CookieJar, CookieUrl, SameSiteContext } from "@browsercore/cookies";
 import {
     createClient,
@@ -46,7 +47,7 @@ import {
     type FetchOptions,
     type ProfileId,
 } from "browsersmith";
-import { IgnoreTlsErrorsUnsupportedError, UnsupportedHttpMethodError } from "./errors.js";
+import { IgnoreTlsErrorsUnsupportedError, InvalidTlsPolicyError, UnsupportedHttpMethodError } from "./errors.js";
 import { resolveProfileId } from "./profile.js";
 import { toCrawleeResponse } from "./response.js";
 import type { BrowsersmithHttpClientOptions } from "./types.js";
@@ -136,12 +137,17 @@ export class BrowsersmithHttpClient extends BaseHttpClient {
     readonly #profileSelection: "auto" | ProfileId;
     readonly #timeoutMs: number | undefined;
     readonly #maxRedirects: number;
+    /** The validated, frozen `tls` policy copy forwarded to every dial. */
+    readonly #tls: TlsPolicy | undefined;
 
     /**
-     * @param options - Profile pinning, timeouts, logger, and advanced
-     *   platform/transport seams. See {@link BrowsersmithHttpClientOptions}.
+     * @param options - Profile pinning, TLS policy, timeouts, logger, and
+     *   advanced platform/transport seams. See {@link BrowsersmithHttpClientOptions}.
      * @throws {IgnoreTlsErrorsUnsupportedError} `options.ignoreTlsErrors` is set.
      * @throws {UnknownProfileError} `options.profile` names an unregistered profile.
+     * @throws {InvalidTlsPolicyError} `options.tls` carries a foreign key, an
+     *   invalid `certificateVerification` value, malformed trust anchors, or
+     *   `"none"` beside trust anchors.
      */
     constructor(options: BrowsersmithHttpClientOptions = {}) {
         super(options.logger === undefined ? {} : { logger: options.logger });
@@ -153,7 +159,12 @@ export class BrowsersmithHttpClient extends BaseHttpClient {
         if (options.profile !== undefined && options.profile !== "auto") {
             getProfile(options.profile);
         }
-        this.#client = createClient(assembleClientOptions(options));
+        // Validate + freeze the tls policy ONCE, here: a malformed policy is
+        // the caller's configuration error and fails at its call site, before
+        // any I/O — and fetch re-validates the forwarded copy at createClient
+        // below, so a policy that passes here is exactly what every dial gets.
+        this.#tls = resolveTlsPolicyOption(options.tls);
+        this.#client = createClient(assembleClientOptions(options, this.#tls));
         this.#profileSelection = options.profile ?? "auto";
         this.#timeoutMs = options.timeoutMs;
         this.#maxRedirects = options.maxRedirects ?? 20;
@@ -203,17 +214,200 @@ export class BrowsersmithHttpClient extends BaseHttpClient {
 }
 
 /** Only-assign-present-keys assembly — exactOptionalPropertyTypes forbids explicit `undefined` values. */
-function assembleClientOptions(options: BrowsersmithHttpClientOptions): Parameters<typeof createClient>[0] {
+function assembleClientOptions(
+    options: BrowsersmithHttpClientOptions,
+    tls: TlsPolicy | undefined,
+): Parameters<typeof createClient>[0] {
     return {
         // Crawlee owns cookies (see InertCookieJar) — browsersmith's own jar
         // must stay out of the request/response cookie path.
         cookieJar: new InertCookieJar(),
-        ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+        // The client-level certificate policy: the validated frozen copy is
+        // what reaches createClient, and browsersmith threads it verbatim to
+        // @browsercore/fetch, which resolves it onto every TLS connection the
+        // client dials — direct requests, redirect hops, proxied tunnels
+        // alike. With no option, no tls key exists and the client behaves
+        // exactly as before it.
+        ...(tls === undefined ? {} : { tls }),
         // fetch has no fallback EventProvider — default to browsersmith's Node
         // platform singleton unless the caller injects their own composition root.
         platform: options.platform ?? platform,
         ...(options.transportFactory === undefined ? {} : { transportFactory: options.transportFactory }),
     };
+}
+
+/**
+ * The `tls` option keys the certificate-policy surface the underlying stacks
+ * document for callers — the verification mode, the sub-policy of the
+ * `"chrome"`/`"custom"` modes, and the raw-DER anchor field. Everything else
+ * on the TLS layer's options belongs to another owner and is rejected here:
+ * fingerprint-owning fields (`profile`, cipher suites, extension order, key
+ * shares, signature algorithms, ALPN, `serverName`) stay profile-owned, and
+ * the connection/platform concerns are wired by the stacks themselves.
+ */
+const TLS_POLICY_KEYS: ReadonlySet<string> = new Set([
+    "certificateVerification",
+    "certificatePolicy",
+    "trustAnchors",
+]);
+
+/** The certificate-verification modes the TLS layer models. */
+const CERTIFICATE_VERIFICATION_MODES: ReadonlySet<string> = new Set(["none", "chrome", "custom"]);
+
+/**
+ * Whether a value is a one-byte-per-element view over bytes — the shape raw
+ * DER can honestly arrive in. Structural, NOT `instanceof`: a `Uint8Array`
+ * created in another VM realm (a sandboxed bundle, a worker context) fails
+ * `instanceof` against this realm's constructor, so a VALID DER anchor would
+ * be misrejected. Anything view-shaped but not one byte per element is almost
+ * certainly a PEM mis-decode (`Uint16Array`) or the wrong object
+ * (`DataView` — no `BYTES_PER_ELEMENT`) and is rejected with the typed error.
+ */
+function isByteView(value: unknown): value is Uint8Array {
+    return (
+        ArrayBuffer.isView(value) &&
+        (value as ArrayBufferView & { readonly BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT === 1
+    );
+}
+
+/**
+ * Validate + normalize one opt-in trust-anchor source of the `tls` policy.
+ * Absent, `null` (a JS caller), or empty → `undefined` — the documented
+ * "no anchors" shape, never an explicit empty store. Entries are validated
+ * defensively at this boundary — options come from callers, and a
+ * non-byte-view entry or an empty DER buffer can never build a chain —
+ * raising `InvalidTlsPolicyError` HERE, at the misconfiguration's call
+ * site, instead of failing one TLS handshake on some later connection. The
+ * returned value is a frozen copy (each entry copied into a plain
+ * `Uint8Array`, so a cross-realm input is normalized too): the caller keeps
+ * ownership of their array and buffers, and mutating them after
+ * construction must not change what later connections verify.
+ */
+function resolveTlsTrustAnchors(
+    anchors: readonly Uint8Array[] | null | undefined,
+    /** Option path the anchors arrived under — names the entry in every error. */
+    label: string,
+): readonly Uint8Array[] | undefined {
+    if (anchors === undefined || anchors === null || anchors.length === 0) {
+        return undefined;
+    }
+    for (const [index, entry] of anchors.entries()) {
+        if (!isByteView(entry)) {
+            throw new InvalidTlsPolicyError(
+                `${label}[${index}] must be a Uint8Array of raw DER-encoded certificate bytes`,
+                { index },
+            );
+        }
+        if (entry.length === 0) {
+            throw new InvalidTlsPolicyError(
+                `${label}[${index}] is empty — pass raw DER-encoded root certificates`,
+                { index },
+            );
+        }
+    }
+    return Object.freeze(anchors.map((der) => new Uint8Array(der)));
+}
+
+/**
+ * Normalize the anchors INSIDE `tls.certificatePolicy` (the
+ * `"custom"`/`"chrome"` mode's per-policy store) to the same validated +
+ * frozen copy the top-level anchor option gets, and hand back a FROZEN
+ * shallow copy of the policy itself: mutating the caller's policy after
+ * construction must not change what later connections verify. A `null`
+ * policy (a JS caller) behaves exactly like an absent one. An empty array
+ * behaves exactly like an absent one — the documented rule for every anchor
+ * option — which rebuilds the policy without the key instead of handing the
+ * TLS layer an explicit empty store.
+ */
+function resolveTlsCertificatePolicy(
+    policy: TlsPolicy["certificatePolicy"],
+): TlsPolicy["certificatePolicy"] | undefined {
+    if (policy === undefined || policy === null) {
+        return undefined;
+    }
+    if (policy.trustAnchors === undefined) {
+        return Object.freeze({ ...policy });
+    }
+    const policyAnchors = resolveTlsTrustAnchors(policy.trustAnchors, "tls.certificatePolicy.trustAnchors");
+    if (policyAnchors === undefined) {
+        // Present but empty → absent, never `trustAnchors: undefined`
+        // (exactOptionalPropertyTypes) and never an explicit empty store.
+        const { trustAnchors: _empty, ...policyWithoutAnchors } = policy;
+        return Object.freeze(policyWithoutAnchors);
+    }
+    return Object.freeze({ ...policy, trustAnchors: policyAnchors });
+}
+
+/**
+ * Validate + resolve the `tls` certificate-policy option ONCE, at
+ * construction. Returns the frozen policy the client forwards to
+ * browsersmith's `createClient` — the caller's policy verbatim (this package
+ * adds no opinion of its own; every field and value survives the trip
+ * unchanged), with the boundary services applied at this single choke point:
+ *
+ * - key validation — a key outside the policy surface raises
+ *   `InvalidTlsPolicyError` HERE, at the misconfiguration's call site,
+ *   instead of vanishing silently at the dial. The runtime check catches
+ *   what the type alone cannot: options arrive from callers, and any object
+ *   carrying the TLS layer's wider options shape is structurally assignable
+ *   to {@link TlsPolicy}. A `null` policy (a JS caller) behaves exactly like
+ *   an absent option.
+ * - value validation — a `certificateVerification` outside
+ *   `"none" | "chrome" | "custom"` is rejected here instead of failing one
+ *   handshake (or being ignored) later.
+ * - anchor normalization — every anchor source the caller supplied through
+ *   the `tls` object is validated + copied + frozen, so mutating the
+ *   caller's objects after construction never changes what later
+ *   connections verify.
+ * - contradiction catch — `certificateVerification: "none"` skips every
+ *   certificate check, so carrying `tls.trustAnchors` beside it is a
+ *   contradiction rejected HERE, before any I/O. (A `certificatePolicy`
+ *   beside `"none"` stays the TLS layer's own typed option error — it is
+ *   forwarded verbatim.)
+ *
+ * Absent (or `null`) `tls` → `undefined`: nothing is added to the underlying
+ * client's options and its behavior is byte-identical to before the option
+ * existed.
+ */
+function resolveTlsPolicyOption(tls: TlsPolicy | null | undefined): TlsPolicy | undefined {
+    if (tls === undefined || tls === null) {
+        return undefined;
+    }
+    for (const key of Object.keys(tls)) {
+        if (!TLS_POLICY_KEYS.has(key)) {
+            throw new InvalidTlsPolicyError(
+                `tls.${key} is not part of the certificate-policy surface — ` +
+                    "fingerprint-owning fields (profile, cipher suites, extension order, " +
+                    "key shares, signature algorithms, ALPN, serverName) stay owned by the " +
+                    "browser profile and cannot be overridden through tls",
+                { key },
+            );
+        }
+    }
+    const certificateVerification = tls.certificateVerification;
+    if (
+        certificateVerification !== undefined &&
+        !CERTIFICATE_VERIFICATION_MODES.has(certificateVerification)
+    ) {
+        throw new InvalidTlsPolicyError(
+            `tls.certificateVerification must be one of "none", "chrome", "custom" — got "${certificateVerification}"`,
+            { certificateVerification },
+        );
+    }
+    const trustAnchors = resolveTlsTrustAnchors(tls.trustAnchors, "tls.trustAnchors");
+    if (certificateVerification === "none" && trustAnchors !== undefined) {
+        throw new InvalidTlsPolicyError(
+            'tls.certificateVerification: "none" skips every certificate check — ' +
+                "it cannot run with trust anchors (tls.trustAnchors)",
+            { certificateVerification: "none" },
+        );
+    }
+    const certificatePolicy = resolveTlsCertificatePolicy(tls.certificatePolicy);
+    return Object.freeze({
+        ...(certificateVerification === undefined ? {} : { certificateVerification }),
+        ...(certificatePolicy === undefined ? {} : { certificatePolicy }),
+        ...(trustAnchors === undefined ? {} : { trustAnchors }),
+    });
 }
 
 type FetchOptionsAssembly = {

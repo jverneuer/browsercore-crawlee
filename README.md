@@ -73,6 +73,30 @@ new BrowsersmithHttpClient({ profile: "auto" });
 
 This mirrors `ImpitHttpClient`'s override precedence: an explicit profile wins over the session, and Chromium-based families collapse onto Chrome. Any profile id in the browsersmith registry is accepted (`safari-18`, `edge-128`, …) and is validated at construction with the registry's own typed error.
 
+### Certificate verification (`tls`)
+
+```ts
+import { BrowsersmithHttpClient } from "@browsercore/crawlee";
+
+// Trust a private CA (raw DER root certificates, e.g. via @browsercore/tls
+// pemToDer) — every connection the client dials verifies against it:
+new BrowsersmithHttpClient({ tls: { trustAnchors: [derOfPrivateRoot] } });
+
+// Skip certificate validation for targets that present self-signed certs:
+new BrowsersmithHttpClient({ tls: { certificateVerification: "none" } });
+
+// Full policy — the verification mode plus its sub-policy:
+new BrowsersmithHttpClient({
+    tls: { certificateVerification: "custom", certificatePolicy: { trustAnchors: [der] } },
+});
+```
+
+`tls` is a `TlsPolicy` (`{ certificateVerification?, certificatePolicy?, trustAnchors? }`) — the certificate-policy surface the underlying stack documents, in effect on every request the client sends: direct requests, redirect hops, and proxied tunnels alike. `certificateVerification` is `"chrome"` (the default: hostname + signature-algorithm checks, anchored path validation when anchors are supplied), `"custom"` (the same engine with each sub-policy overridable through `certificatePolicy`), or `"none"` (skip every certificate check).
+
+The option is validated once at construction: a key outside the policy surface (fingerprint-owning fields like `profile`, cipher suites, ALPN — those stay owned by the browser profile), a `certificateVerification` value outside the three modes, a trust anchor that is not raw DER `Uint8Array` bytes, or `"none"` beside `trustAnchors` throws a typed `InvalidTlsPolicyError` before any I/O — nothing inside `tls` is silently ignored. The stored policy is a frozen copy: mutating the caller's object or buffers afterwards never changes what later connections verify.
+
+`tls` is distinct from `ignoreTlsErrors`: that flag asks for MITM-transparent verification skipping and is rejected with `IgnoreTlsErrorsUnsupportedError` (browsersmith cannot disable validation); `tls` is the supported way to steer certificate policy.
+
 ## The contract
 
 `BrowsersmithHttpClient` extends `@crawlee/http-client`'s `BaseHttpClient`, whose concrete `sendRequest` owns redirect handling (manual-mode loop, 10-hop cap, 301/302-POST→GET and 303 semantics, cross-origin credential stripping) and cookie interchange (session jar → `cookie` header per hop; response `Set-Cookie` → jar). This package implements the single abstract primitive, `fetch`, mapping the `CustomFetchOptions` the base hands in:
@@ -96,20 +120,22 @@ One browsersmith `FetchClient` per client instance; no additional queuing. Crawl
 | Export | Kind | Purpose |
 | --- | --- | --- |
 | `BrowsersmithHttpClient` | class | The Crawlee HTTP client (extends `BaseHttpClient`); call `close()` when done to release browsersmith's pooled connections |
-| `BrowsersmithHttpClientOptions` | interface | `profile` (`ProfileId \| "auto"`, default `"auto"`), `timeoutMs` (default: browsersmith's 30 000 ms), `maxRedirects` (default 20; only in play when redirect following is delegated to browsersmith, i.e. a direct `fetch` with `redirect: "follow"`), `ignoreTlsErrors`, `logger`, `platform` (default: browsersmith's Node singleton), `transportFactory` |
+| `BrowsersmithHttpClientOptions` | interface | `profile` (`ProfileId \| "auto"`, default `"auto"`), `tls` (certificate-policy surface — see "Certificate verification" above), `timeoutMs` (default: browsersmith's 30 000 ms), `maxRedirects` (default 20; only in play when redirect following is delegated to browsersmith, i.e. a direct `fetch` with `redirect: "follow"`), `ignoreTlsErrors`, `logger`, `platform` (default: browsersmith's Node singleton), `transportFactory` |
 | `ProfileSelection` | type alias | `ProfileId \| "auto"` |
+| `TlsPolicy` | type alias | Re-exported from `@browsercore/fetch`: the `tls` option's certificate-policy surface (`certificateVerification` / `certificatePolicy` / `trustAnchors`) |
 | `InertCookieJar` | class | The stateless jar handed to browsersmith, keeping its cookie engine out of Crawlee's cookie path |
 | `resolveProfileId()` | function | Pure fingerprint → profile mapping |
 | `toCrawleeResponse()` | function | FetchResponse → `ResponseWithUrl` wrapping |
 | `BrowsersmithHttpClientError` | class | Base typed error (`kind` + `details` + `cause`) |
 | `IgnoreTlsErrorsUnsupportedError` | class | `ignoreTlsErrors` requested: browsersmith cannot skip certificate validation |
+| `InvalidTlsPolicyError` | class | Malformed `tls` option: foreign key, invalid `certificateVerification` value, malformed trust anchors, or `"none"` beside anchors |
 | `UnsupportedHttpMethodError` | class | Method outside GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS |
 | `FetchError`, `FetchProxyError`, `FetchTimeoutError`, `RedirectError`, `ProtocolError`, `ProxyConfigError`, `UnknownProfileError` | classes | Re-exported underlying-stack errors, so you can match without importing browsersmith directly |
 
 ## Limitations
 
 - **No `http://` origins on the real dial (tracked in #13).** browsersmith always negotiates TLS (real path: TCP → TLS → ALPN h2/http1.1). Plain-HTTP targets need the `transportFactory` test seam (see the options docs); the seam speaks HTTP/1.1 to whatever transport you inject.
-- **`ignoreTlsErrors` is a typed error, not a silent downgrade.** browsersmith performs real certificate-validating handshakes, since a request that skips verification would not produce a browser fingerprint worth impersonating, so the flag is rejected with `IgnoreTlsErrorsUnsupportedError` instead of silently downgrading security. A MITM proxy's certificate breaks exactly that fingerprint; use `ImpitHttpClient` if you need MITM support.
+- **`ignoreTlsErrors` is a typed error, not a silent downgrade.** browsersmith performs real certificate-validating handshakes, since a request that skips verification would not produce a browser fingerprint worth impersonating, so the flag is rejected with `IgnoreTlsErrorsUnsupportedError` instead of silently downgrading security. A MITM proxy's certificate breaks exactly that fingerprint; use `ImpitHttpClient` if you need MITM support. To steer certificate policy for trusted-but-unusual targets, use the `tls` option (see "Certificate verification").
 - **`https://` proxy scheme unsupported (tracked in #12).** Tunneling through a TLS-encrypted proxy is not modeled by the underlying stack (`http` CONNECT, `socks5`, `socks5h` are); the scheme is rejected with a typed `ProxyConfigError` naming it.
 - **Supported methods**: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS (browsersmith's `FetchMethod` union); anything else throws `UnsupportedHttpMethodError` instead of sending an unvalidated wire method.
 
@@ -171,7 +197,7 @@ How to read it: the browsersmith column must show the golden browser values (tha
 
 Zero native dependencies: the TLS stack is pure TypeScript over Node's crypto primitives.
 
-Floors track the **platform-v2 stack** (canonical `Clock`, optional `Platform`/engine injection from `@browsercore/contracts`, assembled by [browsersmith](https://github.com/jverneuer/browsersmith)): `browsersmith ^0.0.26`, `@browsercore/fetch ^0.2.31`, `@browsercore/transport ^0.2.10`.
+Floors track the **platform-v2 stack** (canonical `Clock`, optional `Platform`/engine injection from `@browsercore/contracts`, assembled by [browsersmith](https://github.com/jverneuer/browsersmith)): `browsersmith ^0.0.26`, `@browsercore/fetch ^0.2.32` (the first version with the `tls` policy surface), `@browsercore/transport ^0.2.10`.
 
 > **Dependency note:** the floor `browsersmith ^0.0.26` declares `@browsercore/cookies ^0.2.3` itself. This repo's `overrides` pins `@browsercore/cookies` to `^0.2.3` for its own install; the override is install-time only and never affects consumers.
 
