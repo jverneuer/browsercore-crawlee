@@ -278,27 +278,23 @@ const UTF8_ENCODER = new TextEncoder();
  * ({@link bodyChunkBytes}), concatenates in stream order into one fresh
  * buffer (the same ownership semantics as `arrayBuffer()`: a plain copy,
  * immune to caller-side mutation), and drains an empty stream to a
- * zero-length body. A stream that errors mid-drain rejects its own request
- * with that error — the drain runs before any wire I/O, so no connection is
- * opened, nothing is torn down, and the client instance stays usable.
+ * zero-length body. A chunk the conversion cannot turn into bytes (a
+ * number, a plain object, …) rejects the request with a `TypeError` BEFORE
+ * any connection is opened — never a silently truncated body. The for-await
+ * loop invokes the stream's cancel on the abrupt exit, so the reader's
+ * underlying resources are released deterministically on both the success
+ * and the rejection path. A stream that errors mid-drain rejects its own
+ * request with that error the same way — the drain runs before any wire
+ * I/O, so nothing is torn down and the client instance stays usable.
  */
 async function drainRequestBody(request: Request): Promise<Uint8Array | undefined> {
     if (request.body === null) {
         return undefined;
     }
-    const reader: ReadableStreamDefaultReader<unknown> = request.body.getReader();
     const chunks: Uint8Array[] = [];
     let totalBytes = 0;
-    // Stream reads are inherently sequential: each read's result decides
-    // whether the next one happens (the same suppression fetch's own
-    // read loops carry).
-    for (;;) {
-        // eslint-disable-next-line no-await-in-loop
-        const { done, value } = await reader.read();
-        if (done) {
-            break;
-        }
-        const bytes = bodyChunkBytes(value);
+    for await (const chunk of request.body) {
+        const bytes = bodyChunkBytes(chunk);
         chunks.push(bytes);
         totalBytes += bytes.length;
     }
@@ -317,12 +313,19 @@ async function drainRequestBody(request: Request): Promise<Uint8Array | undefine
  * injects on the crawler path), `ArrayBuffer`s verbatim, and every
  * `ArrayBufferView` over its exact byte window — typed arrays of any
  * element size with a byte offset, `DataView` included
- * (`byteOffset`/`byteLength` are defined for all views). A
- * `null`/`undefined` chunk (a malformed stream; per the ReadableStream
- * contract `value` is only undefined alongside `done`) drains as zero bytes
- * instead of inventing a failure the wire layer would not produce. The
- * result may be a view over the chunk's memory — the caller copies into the
- * output buffer before returning.
+ * (`byteOffset`/`byteLength` are defined for all views). The result may be
+ * a view over the chunk's memory — the caller copies into the output buffer
+ * before returning.
+ *
+ * A chunk of any other type (a number — what `Readable.from(someTypedArray)`
+ * iterates element-wise, a plain object, `null`/`undefined`, …) cannot be
+ * converted to bytes, and guessing a length would put a silently truncated
+ * body on the wire: it throws the `TypeError` that rejects the request.
+ * Note the deliberate difference from stock undici: it rejects every chunk
+ * that is not a `Uint8Array` (including the legal Fetch body shapes this
+ * drain accepts — strings and all `ArrayBufferView`s); this drain accepts
+ * every legal Fetch body chunk shape and rejects only what it cannot
+ * convert.
  */
 function bodyChunkBytes(chunk: unknown): Uint8Array {
     if (typeof chunk === "string") {
@@ -334,7 +337,21 @@ function bodyChunkBytes(chunk: unknown): Uint8Array {
     if (ArrayBuffer.isView(chunk)) {
         return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     }
-    return new Uint8Array(0);
+    throw new TypeError(
+        `request body chunks must be strings, ArrayBuffers, or ArrayBufferViews — got ${chunkTypeName(chunk)}`,
+    );
+}
+
+/** Name the offending chunk's type for the rejection message. */
+function chunkTypeName(chunk: unknown): string {
+    if (chunk === null) {
+        return "null";
+    }
+    if (typeof chunk !== "object") {
+        return typeof chunk;
+    }
+    const constructorName = (chunk as { constructor?: { name?: unknown } }).constructor?.name;
+    return typeof constructorName === "string" && constructorName.length > 0 ? constructorName : "object";
 }
 
 /** Reject methods outside browsersmith's modeled set with a typed error. */
