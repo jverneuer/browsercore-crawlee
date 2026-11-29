@@ -256,14 +256,85 @@ function hasSignal(signal: AbortSignal | null | undefined): boolean {
 }
 
 /**
+ * UTF-8 codec for string body chunks — the same conversion undici applies
+ * when it writes a string body to the socket, so the bytes match stock
+ * byte-for-byte.
+ */
+const UTF8_ENCODER = new TextEncoder();
+
+/**
  * Drain the WHATWG request body into the bytes browsersmith's `FetchOptions`
  * accepts. Absent bodies stay absent (GET/HEAD carry none).
+ *
+ * Why not `request.arrayBuffer()`: the crawler context's `sendRequest` never
+ * hands the Fetch `Request` a caller's body verbatim —
+ * `processHttpRequestOptions` wraps it in `Readable.from(...)` and
+ * `createSendRequest` converts that with `Readable.toWeb(...)`, so a STRING
+ * body arrives as a ReadableStream of string chunks. undici's
+ * `arrayBuffer()` implements the Fetch "read the body" steps, which reject
+ * any chunk that is not a `Uint8Array` ("Received non-Uint8Array chunk") —
+ * every BasicCrawler form post would fail before reaching the wire. This
+ * drain applies the algorithm's byte conversion per chunk instead
+ * ({@link bodyChunkBytes}), concatenates in stream order into one fresh
+ * buffer (the same ownership semantics as `arrayBuffer()`: a plain copy,
+ * immune to caller-side mutation), and drains an empty stream to a
+ * zero-length body. A stream that errors mid-drain rejects its own request
+ * with that error — the drain runs before any wire I/O, so no connection is
+ * opened, nothing is torn down, and the client instance stays usable.
  */
 async function drainRequestBody(request: Request): Promise<Uint8Array | undefined> {
     if (request.body === null) {
         return undefined;
     }
-    return new Uint8Array(await request.arrayBuffer());
+    const reader: ReadableStreamDefaultReader<unknown> = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    // Stream reads are inherently sequential: each read's result decides
+    // whether the next one happens (the same suppression fetch's own
+    // read loops carry).
+    for (;;) {
+        // eslint-disable-next-line no-await-in-loop
+        const { done, value } = await reader.read();
+        if (done) {
+            break;
+        }
+        const bytes = bodyChunkBytes(value);
+        chunks.push(bytes);
+        totalBytes += bytes.length;
+    }
+    const body = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+        body.set(chunk, offset);
+        offset += chunk.length;
+    }
+    return body;
+}
+
+/**
+ * The Fetch algorithm's byte conversion for one body-stream chunk: strings
+ * as UTF-8 (the chunks Node's `Readable.toWeb(Readable.from(string))`
+ * injects on the crawler path), `ArrayBuffer`s verbatim, and every
+ * `ArrayBufferView` over its exact byte window — typed arrays of any
+ * element size with a byte offset, `DataView` included
+ * (`byteOffset`/`byteLength` are defined for all views). A
+ * `null`/`undefined` chunk (a malformed stream; per the ReadableStream
+ * contract `value` is only undefined alongside `done`) drains as zero bytes
+ * instead of inventing a failure the wire layer would not produce. The
+ * result may be a view over the chunk's memory — the caller copies into the
+ * output buffer before returning.
+ */
+function bodyChunkBytes(chunk: unknown): Uint8Array {
+    if (typeof chunk === "string") {
+        return UTF8_ENCODER.encode(chunk);
+    }
+    if (chunk instanceof ArrayBuffer) {
+        return new Uint8Array(chunk);
+    }
+    if (ArrayBuffer.isView(chunk)) {
+        return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    }
+    return new Uint8Array(0);
 }
 
 /** Reject methods outside browsersmith's modeled set with a typed error. */
