@@ -8,6 +8,7 @@
  */
 
 import type { CrawleeLogger } from "@crawlee/types";
+import type { TlsPolicy } from "@browsercore/fetch";
 import type { ProfileId } from "@browsercore/profiles";
 import type { Platform } from "browsersmith";
 import type { Transport } from "@browsercore/transport";
@@ -60,6 +61,62 @@ export interface BrowsersmithHttpClientOptions {
      * its first crawl instead of on every request.
      */
     readonly ignoreTlsErrors?: boolean;
+    /**
+     * Certificate-verification policy applied to every TLS connection the
+     * client dials — the {@link TlsPolicy} surface `@browsercore/fetch`
+     * documents for callers, threaded verbatim to the underlying client and
+     * in effect on every request it sends (direct requests, redirect hops,
+     * proxied tunnels alike).
+     *
+     * - `certificateVerification`: `"none"` (skip every certificate check),
+     *   `"chrome"` (full Chrome-style validation — hostname matching per
+     *   Chrome 140, the signature-algorithm sweep, anchored path validation
+     *   with every sub-policy pinned at its Chrome value; the TLS layer
+     *   rejects a non-empty `certificatePolicy` in this mode), `"custom"`
+     *   (the same engine as `"chrome"` with each sub-policy overridable
+     *   through `certificatePolicy`), or ABSENT (the default behaviour:
+     *   hostname match and signature-algorithm sweep always, anchored path
+     *   validation only when anchors are supplied). Anchors for the
+     *   verifying modes resolve from the source order, highest wins:
+     *   `certificatePolicy.trustAnchors` > `trustAnchors` > the platform
+     *   root store (`platform.trust.rootStore()` — browsersmith's Node
+     *   platform ships the runtime's system store, so no caller-supplied
+     *   anchors are needed there); a verifying mode with no anchor source
+     *   anywhere fails with the stack's typed `FetchConfigError` at client
+     *   creation, before any I/O.
+     * - `certificatePolicy`: the sub-policy of the `"custom"` mode (its
+     *   `trustAnchors` are the anchor store that mode validates against).
+     * - `trustAnchors`: raw DER-encoded root certificates as `Uint8Array`s
+     *   (used by the absent mode and accepted by both verifying modes).
+     *
+     * What THIS package validates at construction (typed
+     * `InvalidTlsPolicyError`, before any I/O): the keys of the `tls` object
+     * (a key outside the policy surface — in particular a fingerprint-owning
+     * field like `profile` or cipher suites, which stay owned by the browser
+     * profile), the `certificateVerification` value, the anchor entries
+     * (each must be a non-empty raw-DER `Uint8Array`), and the
+     * `"none"`-beside-`trustAnchors` contradiction. Keys INSIDE
+     * `certificatePolicy` are NOT validated by this package: the TLS layer
+     * validates the KNOWN `CertificatePolicy` fields when the connection is
+     * dialed (a known field with a bad value fails the dial with a typed
+     * `TlsOptionsError`), while unknown keys inside `certificatePolicy` are
+     * ignored silently — pass only documented fields. The stored policy is a
+     * frozen copy — mutating the caller's object or buffers afterwards never
+     * changes what later connections verify.
+     *
+     * This is distinct from {@link BrowsersmithHttpClientOptions.ignoreTlsErrors}:
+     * that flag asks for MITM-transparent verification skipping and is a
+     * typed error; `tls` is the supported way to steer certificate policy.
+     *
+     * @example
+     * ```ts
+     * // Trust a private CA for a corporate origin:
+     * new BrowsersmithHttpClient({ tls: { trustAnchors: [derOfPrivateRoot] } });
+     * // Disable verification for a specific scraping target:
+     * new BrowsersmithHttpClient({ tls: { certificateVerification: "none" } });
+     * ```
+     */
+    readonly tls?: TlsPolicy;
     /**
      * Crawlee logger, passed to `BaseHttpClient` for cookie-application
      * warnings and available to subclasses.
