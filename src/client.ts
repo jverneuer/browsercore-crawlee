@@ -369,7 +369,7 @@ function resolveTlsCertificatePolicy(
  * client's options and its behavior is byte-identical to before the option
  * existed.
  */
-function resolveTlsPolicyOption(tls: TlsPolicy | null | undefined): TlsPolicy | undefined {
+export function resolveTlsPolicyOption(tls: TlsPolicy | null | undefined): TlsPolicy | undefined {
     if (tls === undefined || tls === null) {
         return undefined;
     }

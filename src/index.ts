@@ -20,6 +20,7 @@ export {
     BrowsersmithHttpClientError,
 } from "./errors.js";
 export { resolveProfileId } from "./profile.js";
+export { resolveTlsPolicyOption } from "./client.js";
 export { toCrawleeResponse } from "./response.js";
 export type { BrowsersmithHttpClientOptions, ProfileSelection } from "./types.js";
 // The certificate-policy surface of the `tls` option — re-exported so callers

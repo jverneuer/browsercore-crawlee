@@ -68,27 +68,32 @@ export interface BrowsersmithHttpClientOptions {
      * in effect on every request it sends (direct requests, redirect hops,
      * proxied tunnels alike).
      *
-     * - `certificateVerification`: `"chrome"` (the default — browser-grade
-     *   validation against the platform root store), `"custom"` (validation
-     *   against the policy's own anchor store), or `"none"` (skip every
-     *   certificate check).
-     * - `certificatePolicy`: the sub-policy of the `"chrome"`/`"custom"`
-     *   modes (its `trustAnchors` override the platform root store for the
-     *   connection).
-     * - `trustAnchors`: raw DER-encoded root certificates as `Uint8Array`s.
+     * - `certificateVerification`: `"none"` (skip every certificate check),
+     *   `"chrome"` (full Chrome-style validation — hostname matching per
+     *   Chrome 140, the signature-algorithm sweep, anchored path validation
+     *   with every sub-policy pinned at its Chrome value; requires non-empty
+     *   anchors, and the TLS layer rejects a non-empty `certificatePolicy`
+     *   in this mode), `"custom"` (the same engine as `"chrome"` with each
+     *   sub-policy overridable through `certificatePolicy`; requires
+     *   non-empty anchors), or ABSENT (the default behaviour: hostname match
+     *   and signature-algorithm sweep always, anchored path validation only
+     *   when anchors are supplied).
+     * - `certificatePolicy`: the sub-policy of the `"custom"` mode (its
+     *   `trustAnchors` are the anchor store that mode validates against).
+     * - `trustAnchors`: raw DER-encoded root certificates as `Uint8Array`s
+     *   (used by the absent and `"chrome"` modes).
      *
-     * The option is validated and resolved ONCE at construction: a key
-     * outside the policy surface (in particular a fingerprint-owning field
-     * like `profile` or cipher suites — those stay owned by the browser
-     * profile) or an invalid `certificateVerification` value throws
-     * `InvalidTlsPolicyError` before any I/O, and nothing inside the policy
-     * is silently ignored. The stored policy is a frozen copy — mutating the
+     * What THIS package validates at construction (typed
+     * `InvalidTlsPolicyError`, before any I/O): the keys of the `tls` object
+     * (a key outside the policy surface — in particular a fingerprint-owning
+     * field like `profile` or cipher suites, which stay owned by the browser
+     * profile), the `certificateVerification` value, the anchor entries
+     * (each must be a non-empty raw-DER `Uint8Array`), and the
+     * `"none"`-beside-`trustAnchors` contradiction. Keys INSIDE
+     * `certificatePolicy` are passed through to the TLS layer as given and
+     * are validated there. The stored policy is a frozen copy — mutating the
      * caller's object or buffers afterwards never changes what later
-     * connections verify. `certificateVerification: "none"` skips every
-     * certificate check and cannot carry `tls.trustAnchors`; that
-     * combination throws here. (A `certificatePolicy` beside `"none"` stays
-     * the TLS layer's own typed option error, raised when the connection is
-     * dialed — the same division @browsercore/fetch applies.)
+     * connections verify.
      *
      * This is distinct from {@link BrowsersmithHttpClientOptions.ignoreTlsErrors}:
      * that flag asks for MITM-transparent verification skipping and is a

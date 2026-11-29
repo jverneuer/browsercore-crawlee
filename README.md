@@ -91,9 +91,16 @@ new BrowsersmithHttpClient({
 });
 ```
 
-`tls` is a `TlsPolicy` (`{ certificateVerification?, certificatePolicy?, trustAnchors? }`) — the certificate-policy surface the underlying stack documents, in effect on every request the client sends: direct requests, redirect hops, and proxied tunnels alike. `certificateVerification` is `"chrome"` (the default: hostname + signature-algorithm checks, anchored path validation when anchors are supplied), `"custom"` (the same engine with each sub-policy overridable through `certificatePolicy`), or `"none"` (skip every certificate check).
+`tls` is a `TlsPolicy` (`{ certificateVerification?, certificatePolicy?, trustAnchors? }`) — the certificate-policy surface the underlying stack documents, in effect on every request the client sends: direct requests, redirect hops, and proxied tunnels alike. `certificateVerification` has three modes, plus absent:
 
-The option is validated once at construction: a key outside the policy surface (fingerprint-owning fields like `profile`, cipher suites, ALPN — those stay owned by the browser profile), a `certificateVerification` value outside the three modes, a trust anchor that is not raw DER `Uint8Array` bytes, or `"none"` beside `trustAnchors` throws a typed `InvalidTlsPolicyError` before any I/O — nothing inside `tls` is silently ignored. The stored policy is a frozen copy: mutating the caller's object or buffers afterwards never changes what later connections verify.
+- **absent** (the default behaviour): hostname match and a signature-algorithm sweep always run; anchored path validation runs only when `trustAnchors` are supplied.
+- **`"none"`**: skips every certificate check.
+- **`"chrome"`**: full Chrome-style validation — hostname matching per Chrome 140, the signature-algorithm sweep, and anchored path validation with every sub-policy pinned at its Chrome value. Requires non-empty anchors; a non-empty `certificatePolicy` beside `"chrome"` is rejected by the TLS layer.
+- **`"custom"`**: the same engine as `"chrome"` with the same defaults, each sub-policy overridable through `certificatePolicy`. Requires non-empty anchors.
+
+Anchors are raw DER root certificates as `Uint8Array`s, supplied through `tls.trustAnchors` (used by the absent and `"chrome"` modes) or `tls.certificatePolicy.trustAnchors` (`"custom"` mode).
+
+What this package validates at construction, with a typed `InvalidTlsPolicyError` before any I/O: the keys of the `tls` object (a key outside the policy surface — fingerprint-owning fields like `profile`, cipher suites, ALPN — throws; those stay owned by the browser profile), the `certificateVerification` value, the anchor entries (each must be a non-empty raw-DER `Uint8Array`), and the `"none"`-beside-`trustAnchors` contradiction. Keys INSIDE `certificatePolicy` are passed through to the TLS layer as given and are validated there. The stored policy is a frozen copy: mutating the caller's object or buffers afterwards never changes what later connections verify.
 
 `tls` is distinct from `ignoreTlsErrors`: that flag asks for MITM-transparent verification skipping and is rejected with `IgnoreTlsErrorsUnsupportedError` (browsersmith cannot disable validation); `tls` is the supported way to steer certificate policy.
 
@@ -125,6 +132,7 @@ One browsersmith `FetchClient` per client instance; no additional queuing. Crawl
 | `TlsPolicy` | type alias | Re-exported from `@browsercore/fetch`: the `tls` option's certificate-policy surface (`certificateVerification` / `certificatePolicy` / `trustAnchors`) |
 | `InertCookieJar` | class | The stateless jar handed to browsersmith, keeping its cookie engine out of Crawlee's cookie path |
 | `resolveProfileId()` | function | Pure fingerprint → profile mapping |
+| `resolveTlsPolicyOption()` | function | Pure `tls` option resolution: validation + the frozen copy that reaches the underlying client |
 | `toCrawleeResponse()` | function | FetchResponse → `ResponseWithUrl` wrapping |
 | `BrowsersmithHttpClientError` | class | Base typed error (`kind` + `details` + `cause`) |
 | `IgnoreTlsErrorsUnsupportedError` | class | `ignoreTlsErrors` requested: browsersmith cannot skip certificate validation |
