@@ -72,10 +72,9 @@ export class IgnoreTlsErrorsUnsupportedError extends BrowsersmithHttpClientError
      */
     constructor(details: { readonly source: "constructor" | "request" }) {
         super(
-            "browsersmith cannot disable TLS certificate verification — the `ignoreTlsErrors` flag is unsupported. " +
-                "browsersmith performs real browser-identical TLS handshakes, so a request that skips certificate " +
-                "validation would not produce a browser fingerprint worth impersonating. Remove the " +
-                "`ignoreTlsErrors` crawler/client option, or use a client that supports MITM proxies (e.g. ImpitHttpClient).",
+            "`ignoreTlsErrors` is not supported: this client does not skip verification through that flag. " +
+                "Certificate policy — including skipping verification — is controlled with the `tls` option " +
+                '(`certificateVerification: "none"` skips every certificate check).',
             details,
         );
     }
