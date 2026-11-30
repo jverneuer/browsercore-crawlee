@@ -366,9 +366,9 @@ function resolveTlsCertificatePolicy(
  *   beside `"none"` stays the TLS layer's own typed option error — it is
  *   forwarded verbatim.)
  *
- * Absent (or `null`) `tls` → `undefined`: nothing is added to the underlying
- * client's options and its behavior is byte-identical to before the option
- * existed.
+ * Absent (or `null`) `tls` → `undefined`: no `tls` key is added to the
+ * underlying client's options, so the stack applies its own default —
+ * Chrome-style verification against the platform root store.
  */
 export function resolveTlsPolicyOption(tls: TlsPolicy | null | undefined): TlsPolicy | undefined {
     if (tls === undefined || tls === null) {

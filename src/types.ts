@@ -77,9 +77,10 @@ export interface BrowsersmithHttpClientOptions {
      *   (the same engine as `"chrome"` with each sub-policy overridable
      *   through `certificatePolicy`), or ABSENT (the default behaviour:
      *   identical to `"chrome"`, verified against the anchors resolved
-     *   below). Anchors resolve from the source order, highest wins:
-     *   `certificatePolicy.trustAnchors` > `trustAnchors` > the platform
-     *   root store (`platform.trust.rootStore()` — browsersmith's Node
+     *   below). Anchors come from either `certificatePolicy.trustAnchors`
+     *   or `trustAnchors` (setting both is a conflict the TLS layer
+     *   rejects with its typed `TlsOptionsError`), else the platform root
+     *   store (`platform.trust.rootStore()` — browsersmith's Node
      *   platform ships the runtime's own system roots, so the default
      *   verifies real origins out of the box); a verifying mode with no
      *   anchor source anywhere fails with the stack's typed
