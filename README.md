@@ -3,7 +3,7 @@
 [![npm version](https://img.shields.io/npm/v/@browsercore/crawlee)](https://www.npmjs.com/package/@browsercore/crawlee)
 [![CI](https://img.shields.io/github/actions/workflow/status/jverneuer/browsercore-crawlee/ci.yml?label=ci)](https://github.com/jverneuer/browsercore-crawlee/actions/workflows/ci.yml)
 
-`@browsercore/crawlee` is a Crawlee HTTP client (`BrowsersmithHttpClient`) that routes every crawler request through browsersmith's browser-identical TLS + HTTP/2 fingerprint stack (the JA3/JA4 ClientHello, HTTP/2 SETTINGS frame order and header casing a real Chrome or Firefox emits), plus HTTP CONNECT and SOCKS5 proxying and **zero native dependencies**. It plugs into any `@crawlee/http-client`-based crawler (`CheerioCrawler`, `HttpCrawler`, `BasicCrawler`, …) via the standard `httpClient` option.
+`@browsercore/crawlee` is a Crawlee HTTP client (`BrowsersmithHttpClient`) that routes every crawler request through browsersmith's browser-identical TLS + HTTP/2 fingerprint stack (the JA3/JA4 ClientHello, HTTP/2 SETTINGS frame order and header casing a real Chrome or Firefox emits), plus HTTP CONNECT and SOCKS5 proxying, with zero native dependencies. It plugs into any `@crawlee/http-client`-based crawler (`CheerioCrawler`, `HttpCrawler`, `BasicCrawler`, …) via the standard `httpClient` option.
 
 Crawlee keeps everything it is good at (queues, retries, sessions, autoscaling concurrency); this package owns the wire.
 
@@ -30,7 +30,7 @@ const crawler = new CheerioCrawler({
 await crawler.run(["https://books.toscrape.com/"]);
 ```
 
-Every request completes a real TLS handshake with the `chrome-140` fingerprint. Pass Bot Check, whoami.freesample.io-style probes, or your own JA3 collector and the connection looks like Chrome 140 on the wire.
+Without a session fingerprint, each request completes a real TLS handshake with the `chrome-140` fingerprint. Pass Bot Check, whoami.freesample.io-style probes, or your own JA3 collector and the connection looks like Chrome 140 on the wire.
 
 ### Proxy rotation
 
@@ -79,28 +79,28 @@ This mirrors `ImpitHttpClient`'s override precedence: an explicit profile wins o
 import { BrowsersmithHttpClient } from "@browsercore/crawlee";
 
 // Trust a private CA (raw DER root certificates, e.g. via @browsercore/tls
-// pemToDer) — every connection the client dials verifies against it:
+// pemToDer): every connection the client dials verifies against it:
 new BrowsersmithHttpClient({ tls: { trustAnchors: [derOfPrivateRoot] } });
 
 // Skip certificate validation for targets that present self-signed certs:
 new BrowsersmithHttpClient({ tls: { certificateVerification: "none" } });
 
-// Full policy — the verification mode plus its sub-policy:
+// Full policy: the verification mode plus its sub-policy:
 new BrowsersmithHttpClient({
     tls: { certificateVerification: "custom", certificatePolicy: { trustAnchors: [der] } },
 });
 ```
 
-`tls` is a `TlsPolicy` (`{ certificateVerification?, certificatePolicy?, trustAnchors? }`) — the certificate-policy surface the underlying stack documents, in effect on every request the client sends: direct requests, redirect hops, and proxied tunnels alike. Verification is ON by default: with no `certificateVerification`, every TLS connection is verified Chrome-style against the platform's root store — the runtime's own system roots, which browsersmith's Node platform supplies via `platform.trust.rootStore()` — or against the anchors you supply. `certificateVerification` has three modes, plus absent:
+`tls` is a `TlsPolicy` (`{ certificateVerification?, certificatePolicy?, trustAnchors? }`), the certificate-policy surface the underlying stack documents. It applies to every request the client sends: direct requests, redirect hops, and proxied tunnels alike. Verification is ON by default. With no `certificateVerification`, every TLS connection is verified Chrome-style against the platform's root store (the runtime's own system roots, supplied by browsersmith's Node platform through `platform.trust.rootStore()`) or against the anchors you supply. `certificateVerification` has three modes, plus absent:
 
-- **absent** (the default): Chrome-style verification against the platform root store or the supplied anchors — hostname matching per Chrome 140, the signature-algorithm sweep, and anchored path validation with every sub-policy pinned at its Chrome value.
+- **absent** (the default): Chrome-style verification against the platform root store or the supplied anchors: hostname matching per Chrome 140, the signature-algorithm sweep, and anchored path validation with every sub-policy pinned at its Chrome value.
 - **`"none"`**: skips every certificate check.
-- **`"chrome"`**: full Chrome-style validation — hostname matching per Chrome 140, the signature-algorithm sweep, and anchored path validation with every sub-policy pinned at its Chrome value. Anchors come from either source below; a non-empty `certificatePolicy` beside `"chrome"` is rejected by the TLS layer.
+- **`"chrome"`**: full Chrome-style validation: hostname matching per Chrome 140, the signature-algorithm sweep, and anchored path validation with every sub-policy pinned at its Chrome value. Anchors come from either source below; a non-empty `certificatePolicy` beside `"chrome"` is rejected by the TLS layer.
 - **`"custom"`**: the same engine as `"chrome"` with the same defaults, each sub-policy overridable through `certificatePolicy`.
 
-Anchors are raw DER root certificates as `Uint8Array`s, taken from either `tls.certificatePolicy.trustAnchors` or `tls.trustAnchors` (setting both is a conflict the TLS layer rejects with its typed `TlsOptionsError`), else the platform root store (`platform.trust.rootStore()` — browsersmith's Node platform ships the runtime's own system roots, so the default verifies real origins with no caller configuration). Both verifying modes accept `tls.trustAnchors`; `"custom"` may instead carry them inside `certificatePolicy`. A verifying mode with no anchor source anywhere — no caller-supplied anchors and a platform without a root store — fails with the stack's typed `FetchConfigError` at client creation, before any I/O.
+Anchors are raw DER root certificates as `Uint8Array`s, taken from either `tls.certificatePolicy.trustAnchors` or `tls.trustAnchors` (setting both is a conflict the TLS layer rejects with its typed `TlsOptionsError`), else the platform root store (`platform.trust.rootStore()`, which ships the runtime's own system roots, so the default verifies real origins with no caller configuration). Both verifying modes accept `tls.trustAnchors`; `"custom"` may instead carry them inside `certificatePolicy`. A verifying mode with no anchor source anywhere (no caller-supplied anchors and a platform without a root store) fails with the stack's typed `FetchConfigError` at client creation, before any I/O.
 
-What this package validates at construction, with a typed `InvalidTlsPolicyError` before any I/O: the keys of the `tls` object (a key outside the policy surface — fingerprint-owning fields like `profile`, cipher suites, ALPN — throws; those stay owned by the browser profile), the `certificateVerification` value, the anchor entries (each must be a non-empty raw-DER `Uint8Array`), and the `"none"`-beside-`trustAnchors` contradiction. Keys INSIDE `certificatePolicy` are not validated by this package: the TLS layer validates the KNOWN `CertificatePolicy` fields when the connection is dialed (a known field with a bad value fails the dial with a typed `TlsOptionsError`), while unknown keys inside `certificatePolicy` are ignored silently — pass only documented fields. The stored policy is a frozen copy: mutating the caller's object or buffers afterwards never changes what later connections verify.
+What this package validates at construction, with a typed `InvalidTlsPolicyError` before any I/O: the keys of the `tls` object (a key outside the policy surface, such as a fingerprint-owning field like `profile`, cipher suites, or ALPN, throws; those stay owned by the browser profile), the `certificateVerification` value, the anchor entries (each must be a non-empty raw-DER `Uint8Array`), and the `"none"`-beside-`trustAnchors` contradiction. Keys inside `certificatePolicy` are not validated by this package: the TLS layer validates the known `CertificatePolicy` fields when the connection is dialed (a known field with a bad value fails the dial with a typed `TlsOptionsError`), while unknown keys inside `certificatePolicy` are ignored silently; pass only documented fields. The stored policy is a frozen copy: mutating the caller's object or buffers afterwards never changes what later connections verify.
 
 `tls` is distinct from `ignoreTlsErrors`: that flag is not supported and raises `IgnoreTlsErrorsUnsupportedError`; certificate policy is steered with the `tls` option (`certificateVerification`: `"none"` | `"chrome"` | `"custom"`).
 
@@ -127,7 +127,7 @@ One browsersmith `FetchClient` per client instance; no additional queuing. Crawl
 | Export | Kind | Purpose |
 | --- | --- | --- |
 | `BrowsersmithHttpClient` | class | The Crawlee HTTP client (extends `BaseHttpClient`); call `close()` when done to release browsersmith's pooled connections |
-| `BrowsersmithHttpClientOptions` | interface | `profile` (`ProfileId \| "auto"`, default `"auto"`), `tls` (certificate-policy surface — see "Certificate verification" above), `timeoutMs` (default: browsersmith's 30 000 ms), `maxRedirects` (default 20; only in play when redirect following is delegated to browsersmith, i.e. a direct `fetch` with `redirect: "follow"`), `ignoreTlsErrors`, `logger`, `platform` (default: browsersmith's Node singleton), `transportFactory` |
+| `BrowsersmithHttpClientOptions` | interface | `profile` (`ProfileId \| "auto"`, default `"auto"`), `tls` (certificate-policy surface; see "Certificate verification" above), `timeoutMs` (default: browsersmith's 30 000 ms), `maxRedirects` (default 20; only in play when redirect following is delegated to browsersmith, i.e. a direct `fetch` with `redirect: "follow"`), `ignoreTlsErrors`, `logger`, `platform` (default: browsersmith's Node singleton), `transportFactory` |
 | `ProfileSelection` | type alias | `ProfileId \| "auto"` |
 | `TlsPolicy` | type alias | Re-exported from `@browsercore/fetch`: the `tls` option's certificate-policy surface (`certificateVerification` / `certificatePolicy` / `trustAnchors`) |
 | `InertCookieJar` | class | The stateless jar handed to browsersmith, keeping its cookie engine out of Crawlee's cookie path |
@@ -143,7 +143,7 @@ One browsersmith `FetchClient` per client instance; no additional queuing. Crawl
 ## Limitations
 
 - **No `http://` origins on the real dial (tracked in #13).** browsersmith always negotiates TLS (real path: TCP → TLS → ALPN h2/http1.1). Plain-HTTP targets need the `transportFactory` test seam (see the options docs); the seam speaks HTTP/1.1 to whatever transport you inject.
-- **`ignoreTlsErrors` is a typed error, not a silent downgrade.** The flag is not supported and is rejected with `IgnoreTlsErrorsUnsupportedError`; certificate policy — including skipping validation — is controlled with the `tls` option (`certificateVerification`: `"none"` | `"chrome"` | `"custom"`, see "Certificate verification"). Use `ImpitHttpClient` if you need MITM support.
+- **`ignoreTlsErrors` is a typed error, not a silent downgrade.** The flag is not supported and is rejected with `IgnoreTlsErrorsUnsupportedError`; certificate policy, including skipping validation, is controlled with the `tls` option (`certificateVerification`: `"none"` | `"chrome"` | `"custom"`, see "Certificate verification"). Use `ImpitHttpClient` if you need MITM support.
 - **`https://` proxy scheme unsupported (tracked in #12).** Tunneling through a TLS-encrypted proxy is not modeled by the underlying stack (`http` CONNECT, `socks5`, `socks5h` are); the scheme is rejected with a typed `ProxyConfigError` naming it.
 - **Supported methods**: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS (browsersmith's `FetchMethod` union); anything else throws `UnsupportedHttpMethodError` instead of sending an unvalidated wire method.
 
@@ -153,7 +153,7 @@ Three layers prove the two properties this package exists for (*behaves like cra
 
 ### Layer 1: conformance suite (`tests/conformance/`, offline, in CI)
 
-Local `node:http` fixture servers drive a **real `CheerioCrawler`** and direct `sendRequest` calls through `BrowsersmithHttpClient`, with a **twin test using crawlee's stock `FetchHttpClient` (undici) against the SAME fixture** for every scenario. A scenario passes when both clients produce the same observable behavior (status, body, redirect chain, cookie-jar contents); that equivalence is the evidence. The matrix mirrors crawlee's own `BaseHttpClient` contract tests (Apache-2.0; scenario origins cited per file):
+Local `node:http` fixture servers drive a real `CheerioCrawler` and direct `sendRequest` calls through `BrowsersmithHttpClient`, with a twin test using crawlee's stock `FetchHttpClient` (undici) against the same fixture for every scenario. A scenario passes when both clients produce the same observable behavior (status, body, redirect chain, cookie-jar contents); that equivalence is the evidence. The matrix mirrors crawlee's own `BaseHttpClient` contract tests (Apache-2.0; scenario origins cited per file):
 
 | Scenario | Stock-client twin |
 | --- | --- |
@@ -174,14 +174,14 @@ Run: `npm test` (fully offline and deterministic: the crawler scenarios use in-m
 
 ### Layer 2: fingerprint parity (offline in CI + a one-request live gate in CI)
 
-- **Offline** (`tests/fingerprint-parity.test.ts`, part of `npm test`): drives the real client dial (`createClient`, chrome-140) against a capturing TCP sink and asserts the captured ClientHello hashes to the **exact real-Chrome golden JA4** `t13d1516h2_8daaf6152771_d8a2da3f94cd`, plus the extension set, SNI and ALPN; and drives the real HTTP/2 connection stack over an in-memory transport asserting the Akamai h2 golden `1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p` piece by piece: SETTINGS bytes and order, connection WINDOW_UPDATE 15663105, HEADERS flags `0x25` + priority block, pseudo-header order `m,a,s,p`, **no `host` field**, `priority: u=0, i`, profile-driven `accept-encoding`.
-- **Live** (`tests/fingerprint-parity.live.test.ts`, CI step after the unit suite): **one** request per run to `https://tls.peet.ws/api/all` (the fingerprint echo oracle) through a real `BrowsersmithHttpClient` dial, asserting the oracle reports exactly the golden JA4 and the golden Akamai h2 string. No prefix matching, no tail drift. One retry on failure (≤2 requests per CI run, polite usage). A mismatch means the wire fingerprint is not browser-identical and blocks the merge.
+- **Offline** (`tests/fingerprint-parity.test.ts`, part of `npm test`): drives the real client dial (`createClient`, chrome-140) against a capturing TCP sink and asserts the captured ClientHello hashes to the exact real-Chrome golden JA4 `t13d1516h2_8daaf6152771_d8a2da3f94cd`, plus the extension set, SNI and ALPN; and drives the real HTTP/2 connection stack over an in-memory transport asserting the Akamai h2 golden `1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p` piece by piece: SETTINGS bytes and order, connection WINDOW_UPDATE 15663105, HEADERS flags `0x25` + priority block, pseudo-header order `m,a,s,p`, no `host` field, `priority: u=0, i`, profile-driven `accept-encoding`.
+- **Live** (`tests/fingerprint-parity.live.test.ts`, CI step after the unit suite): one request per run to `https://tls.peet.ws/api/all` (the fingerprint echo oracle) through a real `BrowsersmithHttpClient` dial, asserting the oracle reports exactly the golden JA4 and the golden Akamai h2 string. No prefix matching, no tail drift. One retry on failure (≤2 requests per CI run, polite usage). A mismatch means the wire fingerprint is not browser-identical and blocks the merge.
 
 Run locally: `npm run test:fingerprint-live` (or `FINGERPRINT_LIVE=1` / `BROWSERSMITH_CRAWLEE_LIVE=1`).
 
 ### Layer 3: blocking canary (`tests/blocking-canary.live.test.ts`, NOT in CI)
 
-A runnable comparison artifact for manual/scheduled runs: **two** requests to `tls.peet.ws/api/all`, one through Node's default client (`fetch`/undici, the stack `FetchHttpClient` uses) and one through `BrowsersmithHttpClient`, printing the observed JA4 + Akamai h2 fingerprints side by side. The only hard assertions on exact fingerprint values are on our side (the exact goldens); undici's non-browser fingerprint is *documented, not pinned*: coupling the suite to Node's TLS build would be exactly the kind of flaky claim the canary exists to avoid.
+A runnable comparison artifact for manual/scheduled runs: two requests to `tls.peet.ws/api/all`, one through Node's default client (`fetch`/undici, the stack `FetchHttpClient` uses) and one through `BrowsersmithHttpClient`, printing the observed JA4 + Akamai h2 fingerprints side by side. The only hard assertions on exact fingerprint values are on our side (the exact goldens); undici's non-browser fingerprint is *documented, not pinned*: coupling the suite to Node's TLS build would be exactly the kind of flaky claim the canary exists to avoid.
 
 ```bash
 npm run canary
@@ -225,7 +225,7 @@ Crawlee (CheerioCrawler / HttpCrawler / BasicCrawler)
 
 ## Contributing
 
-Contributions are welcome: bug reports, reproductions, docs and code alike. Start with [CONTRIBUTING.md](CONTRIBUTING.md); the full guide lives in the [browsersmith repo](https://github.com/jverneuer/browsersmith/blob/main/CONTRIBUTING.md). First timer? Check the [`good first issue`](https://github.com/jverneuer/browsercore-crawlee/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) label. Security issues: [SECURITY.md](SECURITY.md), never a public issue.
+Contributions are welcome: bug reports, reproductions, docs and code alike. Start with [CONTRIBUTING.md](CONTRIBUTING.md); the full guide lives in the [browsersmith repo](https://github.com/jverneuer/browsersmith/blob/main/CONTRIBUTING.md). New contributors can start with the [`good first issue`](https://github.com/jverneuer/browsercore-crawlee/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) label. Security issues: [SECURITY.md](SECURITY.md), never a public issue.
 
 ## License
 
@@ -234,6 +234,6 @@ MIT
 
 <div align="center">
 
-🦄 Hidden unicorn: if you're reading this, today is officially an amazing day. No refunds.
+Hidden unicorn: if you're reading this, today is officially an amazing day. No refunds.
 
 </div>
