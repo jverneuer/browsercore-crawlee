@@ -102,7 +102,7 @@ Anchors are raw DER root certificates as `Uint8Array`s, resolved from the source
 
 What this package validates at construction, with a typed `InvalidTlsPolicyError` before any I/O: the keys of the `tls` object (a key outside the policy surface — fingerprint-owning fields like `profile`, cipher suites, ALPN — throws; those stay owned by the browser profile), the `certificateVerification` value, the anchor entries (each must be a non-empty raw-DER `Uint8Array`), and the `"none"`-beside-`trustAnchors` contradiction. Keys INSIDE `certificatePolicy` are not validated by this package: the TLS layer validates the KNOWN `CertificatePolicy` fields when the connection is dialed (a known field with a bad value fails the dial with a typed `TlsOptionsError`), while unknown keys inside `certificatePolicy` are ignored silently — pass only documented fields. The stored policy is a frozen copy: mutating the caller's object or buffers afterwards never changes what later connections verify.
 
-`tls` is distinct from `ignoreTlsErrors`: that flag asks for MITM-transparent verification skipping and is rejected with `IgnoreTlsErrorsUnsupportedError` (browsersmith cannot disable validation); `tls` is the supported way to steer certificate policy.
+`tls` is distinct from `ignoreTlsErrors`: that flag is not supported and raises `IgnoreTlsErrorsUnsupportedError`; certificate policy is steered with the `tls` option (`certificateVerification`: `"none"` | `"chrome"` | `"custom"`).
 
 ## The contract
 
@@ -113,7 +113,7 @@ What this package validates at construction, with a typed `InvalidTlsPolicyError
 | `proxyUrl` | `parseProxyUrl` → browsersmith's tunnel (`http` / `socks5` / `socks5h`; `https` scheme → typed `ProxyConfigError` naming the scheme) |
 | `fingerprint.browser` | profile: `firefox` → `firefox-128`, `safari` → `safari-18`, `chrome`/`edge`/missing → `chrome-140`; an explicit `profile` option wins |
 | `cookieJar` | not forwarded. Crawlee's async jar and browsersmith's sync jar are incompatible objects, so cookies interchange as HTTP headers (see below) |
-| `ignoreTlsErrors` | typed `IgnoreTlsErrorsUnsupportedError`: browsersmith performs real certificate-validating handshakes and cannot skip verification |
+| `ignoreTlsErrors` | unsupported: raises typed `IgnoreTlsErrorsUnsupportedError`; certificate policy is set with the `tls` option (`certificateVerification`: `"none"` | `"chrome"` | `"custom"`) |
 | `signal` | forwarded; the signal owns the deadline (the wall-clock timer is set past any practical crawl length, mirroring impit's `timeout: null` signal mode) |
 
 **Cookie interop strategy** (mirroring the impit-client division of labor): Crawlee's `BaseHttpClient` applies the session jar to the request's `cookie` header before the request reaches this client, and the header is forwarded verbatim. On the response side, the underlying fetch exposes every wire `Set-Cookie` via `fetchResponse.getSetCookie()`; the wrapper rebuilds WHATWG `Headers` from the pair list (duplicates preserved), so `BaseHttpClient` harvests **all** of them into the session jar. Multi-cookie responses land with full fidelity, no side channel. The client-level jar handed to browsersmith is an `InertCookieJar`: browsersmith's own cookie engine stays out of the cookie path (its default jar would otherwise store response cookies and overwrite the header Crawlee's session applied on subsequent requests).
@@ -135,7 +135,7 @@ One browsersmith `FetchClient` per client instance; no additional queuing. Crawl
 | `resolveTlsPolicyOption()` | function | Pure `tls` option resolution: validation + the frozen copy that reaches the underlying client |
 | `toCrawleeResponse()` | function | FetchResponse → `ResponseWithUrl` wrapping |
 | `BrowsersmithHttpClientError` | class | Base typed error (`kind` + `details` + `cause`) |
-| `IgnoreTlsErrorsUnsupportedError` | class | `ignoreTlsErrors` requested: browsersmith cannot skip certificate validation |
+| `IgnoreTlsErrorsUnsupportedError` | class | `ignoreTlsErrors` requested: the flag is unsupported; use the `tls` option to control certificate policy |
 | `InvalidTlsPolicyError` | class | Malformed `tls` option: foreign key, invalid `certificateVerification` value, malformed trust anchors, or `"none"` beside anchors |
 | `UnsupportedHttpMethodError` | class | Method outside GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS |
 | `FetchError`, `FetchProxyError`, `FetchTimeoutError`, `RedirectError`, `ProtocolError`, `ProxyConfigError`, `UnknownProfileError` | classes | Re-exported underlying-stack errors, so you can match without importing browsersmith directly |
@@ -143,7 +143,7 @@ One browsersmith `FetchClient` per client instance; no additional queuing. Crawl
 ## Limitations
 
 - **No `http://` origins on the real dial (tracked in #13).** browsersmith always negotiates TLS (real path: TCP → TLS → ALPN h2/http1.1). Plain-HTTP targets need the `transportFactory` test seam (see the options docs); the seam speaks HTTP/1.1 to whatever transport you inject.
-- **`ignoreTlsErrors` is a typed error, not a silent downgrade.** browsersmith performs real certificate-validating handshakes, since a request that skips verification would not produce a browser fingerprint worth impersonating, so the flag is rejected with `IgnoreTlsErrorsUnsupportedError` instead of silently downgrading security. A MITM proxy's certificate breaks exactly that fingerprint; use `ImpitHttpClient` if you need MITM support. To steer certificate policy for trusted-but-unusual targets, use the `tls` option (see "Certificate verification").
+- **`ignoreTlsErrors` is a typed error, not a silent downgrade.** The flag is not supported and is rejected with `IgnoreTlsErrorsUnsupportedError`; certificate policy — including skipping validation — is controlled with the `tls` option (`certificateVerification`: `"none"` | `"chrome"` | `"custom"`, see "Certificate verification"). Use `ImpitHttpClient` if you need MITM support.
 - **`https://` proxy scheme unsupported (tracked in #12).** Tunneling through a TLS-encrypted proxy is not modeled by the underlying stack (`http` CONNECT, `socks5`, `socks5h` are); the scheme is rejected with a typed `ProxyConfigError` naming it.
 - **Supported methods**: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS (browsersmith's `FetchMethod` union); anything else throws `UnsupportedHttpMethodError` instead of sending an unvalidated wire method.
 
@@ -199,6 +199,7 @@ How to read it: the browsersmith column must show the golden browser values (tha
 @browsercore/crawlee
 ├── browsersmith            (the full browser-identical networking stack)
 │     └── @browsercore/transport, fetch, http1, http2, tls, proxy, cookies, profiles, …
+├── @browsercore/fetch      (FetchClient and the tls certificate-policy surface)
 ├── @browsercore/transport  (typed Transport for the test seam)
 └── @crawlee/http-client    (peer, BaseHttpClient contract)
 ```
