@@ -7,13 +7,15 @@
  *
  * Fixture shape and why it is what it is:
  * - Both pairs carry SAN `DNS:localhost` ONLY, so `https://localhost:…`
- *   always matches the hostname while `https://127.0.0.1:…` deterministically
- *   fails hostname verification under any anchored/default policy.
+ *   matches the hostname while `https://127.0.0.1:…` fails hostname
+ *   verification whenever the handshake reaches that check.
+ * - Both pairs are self-signed and trusted by nothing outside this suite, so
+ *   the platform root store rejects either (`self-signed`) — the default
+ *   policy refuses both origins until caller anchors are supplied.
  * - The two pairs use DIFFERENT keys (differing fingerprints) for the SAME
- *   SAN. The legacy absent-mode default accepts BOTH (hostname match, and
- *   anchored path validation only when anchors are supplied) — so a policy
-   * `{ trustAnchors: [cert1] }` is only distinguishable from no policy by
- *   whether the cert-2 origin fails. That contrast is the forwarding proof.
+ *   SAN. An anchored policy trusts exactly the supplied anchor, so cert-1
+ *   verifies while cert-2 fails — the observable proof that `tls` reached
+ *   the dial.
  * - Three servers run: anchoredPort presents cert 1, secondCertPort presents
  *   cert 2, freshAnchoredPort presents cert 1 again on a never-dialed port —
  *   a copy-semantics test must force a FRESH handshake (new origin), since a
@@ -203,11 +205,39 @@ describe("tls option — resolution semantics (resolveTlsPolicyOption)", () => {
 });
 
 describe("tls option — policy forwarded through the real TLS dial", () => {
-    it("default policy: a hostname mismatch fails with the typed certificate error, attributed to that request", async () => {
+    it("default policy: rejects an untrusted self-signed certificate with the typed certificate error", async () => {
         const client = new BrowsersmithHttpClient();
         try {
-            // The fixture certificates' SAN is DNS:localhost only — under the
-            // default policy, the 127.0.0.1 URL fails certificate validation.
+            // The default verifies Chrome-style against the platform root
+            // store; the fixture is self-signed and trusted by nothing, so
+            // even the SAN-matching localhost origin is rejected.
+            let caught: unknown;
+            try {
+                await client.sendRequest(new Request(`https://localhost:${anchoredPort}/x`));
+            } catch (error) {
+                caught = error;
+            }
+            expectTypedCertificateFailure(caught);
+            expect((caught as FetchError).cause as { reason?: string }).toMatchObject({
+                reason: "self-signed",
+            });
+        } finally {
+            await client.close();
+        }
+    });
+
+    it("default policy: supplied anchors verify the SAN-matching origin, and a hostname mismatch still fails", async () => {
+        const client = new BrowsersmithHttpClient({
+            tls: { trustAnchors: [fixtureCertDer("localhost-cert.pem")] },
+        });
+        try {
+            // Certificate 1 IS the supplied anchor, so the default verifies
+            // it and serves the response.
+            const anchored = await client.sendRequest(new Request(`https://localhost:${anchoredPort}/x`));
+            expect(anchored.status).toBe(200);
+            expect(await anchored.text()).toBe("tls-ok");
+            // Same trusted certificate, wrong name — the SAN is DNS:localhost
+            // only, so verification reaches the hostname check and rejects.
             let caught: unknown;
             try {
                 await client.sendRequest(new Request(`https://127.0.0.1:${anchoredPort}/x`));
@@ -218,12 +248,6 @@ describe("tls option — policy forwarded through the real TLS dial", () => {
             expect((caught as FetchError).cause as { reason?: string }).toMatchObject({
                 reason: "hostname-mismatch",
             });
-            // Attribution: the SAME client immediately succeeds on the
-            // SAN-matching origin — the failure belonged to that one request,
-            // not to the client or its pooled stack.
-            const after = await client.sendRequest(new Request(`https://localhost:${anchoredPort}/x`));
-            expect(after.status).toBe(200);
-            expect(await after.text()).toBe("tls-ok");
         } finally {
             await client.close();
         }
@@ -251,10 +275,11 @@ describe("tls option — policy forwarded through the real TLS dial", () => {
             const anchored = await client.sendRequest(new Request(`https://localhost:${anchoredPort}/x`));
             expect(anchored.status).toBe(200);
             expect(await anchored.text()).toBe("tls-ok");
-            // Certificate 2: same SAN, different key — the legacy absent-mode
-            // default accepts it (no path validation without anchors), so this
-            // rejection is the observable proof that the policy reached the
-            // dial. Drop the forwarding of `tls` and this request succeeds.
+            // Certificate 2: same SAN, different key. It is self-signed like
+            // certificate 1 and is not the supplied anchor, so it is rejected
+            // too — the distinguishing proof of forwarding is certificate 1's
+            // success above: without `tls.trustAnchors`, the default rejects
+            // even certificate 1 as self-signed against the platform roots.
             let caught: unknown;
             try {
                 await client.sendRequest(new Request(`https://localhost:${secondCertPort}/x`));

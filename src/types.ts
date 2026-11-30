@@ -55,10 +55,11 @@ export interface BrowsersmithHttpClientOptions {
      */
     readonly maxRedirects?: number;
     /**
-     * Fail fast at construction. browsersmith cannot disable TLS certificate
-     * validation (see {@link IgnoreTlsErrorsUnsupportedError}); the flag is
-     * rejected here too so a client configured for MITM proxies fails before
-     * its first crawl instead of on every request.
+     * Fail fast at construction. `ignoreTlsErrors` is unsupported: this
+     * package raises {@link IgnoreTlsErrorsUnsupportedError}. Certificate
+     * policy — including skipping verification — is controlled with the `tls`
+     * option, so the flag is rejected here too: a client configured for MITM
+     * proxies fails before its first crawl instead of on every request.
      */
     readonly ignoreTlsErrors?: boolean;
     /**
@@ -75,19 +76,19 @@ export interface BrowsersmithHttpClientOptions {
      *   rejects a non-empty `certificatePolicy` in this mode), `"custom"`
      *   (the same engine as `"chrome"` with each sub-policy overridable
      *   through `certificatePolicy`), or ABSENT (the default behaviour:
-     *   hostname match and signature-algorithm sweep always, anchored path
-     *   validation only when anchors are supplied). Anchors for the
-     *   verifying modes resolve from the source order, highest wins:
-     *   `certificatePolicy.trustAnchors` > `trustAnchors` > the platform
-     *   root store (`platform.trust.rootStore()` — browsersmith's Node
-     *   platform ships the runtime's system store, so no caller-supplied
-     *   anchors are needed there); a verifying mode with no anchor source
-     *   anywhere fails with the stack's typed `FetchConfigError` at client
-     *   creation, before any I/O.
+     *   identical to `"chrome"`, verified against the anchors resolved
+     *   below). Anchors come from either `certificatePolicy.trustAnchors`
+     *   or `trustAnchors` (setting both is a conflict the TLS layer
+     *   rejects with its typed `TlsOptionsError`), else the platform root
+     *   store (`platform.trust.rootStore()` — browsersmith's Node
+     *   platform ships the runtime's own system roots, so the default
+     *   verifies real origins out of the box); a verifying mode with no
+     *   anchor source anywhere fails with the stack's typed
+     *   `FetchConfigError` at client creation, before any I/O.
      * - `certificatePolicy`: the sub-policy of the `"custom"` mode (its
      *   `trustAnchors` are the anchor store that mode validates against).
      * - `trustAnchors`: raw DER-encoded root certificates as `Uint8Array`s
-     *   (used by the absent mode and accepted by both verifying modes).
+     *   (used by the absent default and accepted by both verifying modes).
      *
      * What THIS package validates at construction (typed
      * `InvalidTlsPolicyError`, before any I/O): the keys of the `tls` object

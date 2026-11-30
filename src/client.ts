@@ -23,9 +23,9 @@
  *   request cookies arrive on the header from Crawlee's session, and the
  *   wrapped Response re-exposes every wire `Set-Cookie` via
  *   `fetchResponse.getSetCookie()` for the base to harvest.
- * - `ignoreTlsErrors` → typed {@link IgnoreTlsErrorsUnsupportedError}:
- *   browsersmith performs real certificate-validating handshakes and cannot
- *   skip validation.
+ * - `ignoreTlsErrors` → typed {@link IgnoreTlsErrorsUnsupportedError}: the
+ *   flag is unsupported; certificate policy, including skipping verification,
+ *   is controlled with the `tls` option.
  * - `signal` → forwarded; while present it owns the deadline, so
  *   browsersmith's wall-clock timer is set past any practical crawl length
  *   (mirroring impit's `timeout: null` signal mode).
@@ -226,8 +226,9 @@ function assembleClientOptions(
         // what reaches createClient, and browsersmith threads it verbatim to
         // @browsercore/fetch, which resolves it onto every TLS connection the
         // client dials — direct requests, redirect hops, proxied tunnels
-        // alike. With no option, no tls key exists and the client behaves
-        // exactly as before it.
+        // alike. With no option, no tls key exists and the stack applies its
+        // own default: Chrome-style verification against the platform root
+        // store.
         ...(tls === undefined ? {} : { tls }),
         // fetch has no fallback EventProvider — default to browsersmith's Node
         // platform singleton unless the caller injects their own composition root.
@@ -365,9 +366,9 @@ function resolveTlsCertificatePolicy(
  *   beside `"none"` stays the TLS layer's own typed option error — it is
  *   forwarded verbatim.)
  *
- * Absent (or `null`) `tls` → `undefined`: nothing is added to the underlying
- * client's options and its behavior is byte-identical to before the option
- * existed.
+ * Absent (or `null`) `tls` → `undefined`: no `tls` key is added to the
+ * underlying client's options, so the stack applies its own default —
+ * Chrome-style verification against the platform root store.
  */
 export function resolveTlsPolicyOption(tls: TlsPolicy | null | undefined): TlsPolicy | undefined {
     if (tls === undefined || tls === null) {

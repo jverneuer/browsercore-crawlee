@@ -49,15 +49,13 @@ export class BrowsersmithHttpClientError extends Error {
 }
 
 /**
- * TLS certificate validation was disabled for a request, which browsersmith
- * cannot do.
+ * A request asked for the crawler-level `ignoreTlsErrors` flag, which this
+ * package does not support.
  *
- * browsersmith performs real TLS handshakes with browser-identical
- * ClientHellos; there is no hook to skip certificate verification (the whole
- * point of the stack is a wire-accurate browser handshake, and a MITM'd
- * handshake would betray the fingerprint anyway). Requests that ask for
- * `ignoreTlsErrors` fail with this error instead of silently downgrading
- * security.
+ * Certificate policy — including skipping verification — is controlled with
+ * the `tls` option (`certificateVerification: "none"` skips every check).
+ * Requests that ask for `ignoreTlsErrors` fail with this error instead of the
+ * flag being silently ignored.
  *
  * Sources of the flag: the crawler-level `ignoreTlsErrors` option, or a
  * session bound to a MITM proxy (`session.proxyInfo.ignoreTlsErrors`).
@@ -74,10 +72,9 @@ export class IgnoreTlsErrorsUnsupportedError extends BrowsersmithHttpClientError
      */
     constructor(details: { readonly source: "constructor" | "request" }) {
         super(
-            "browsersmith cannot disable TLS certificate verification — the `ignoreTlsErrors` flag is unsupported. " +
-                "browsersmith performs real browser-identical TLS handshakes, so a request that skips certificate " +
-                "validation would not produce a browser fingerprint worth impersonating. Remove the " +
-                "`ignoreTlsErrors` crawler/client option, or use a client that supports MITM proxies (e.g. ImpitHttpClient).",
+            "`ignoreTlsErrors` is not supported: this client does not skip verification through that flag. " +
+                "Certificate policy — including skipping verification — is controlled with the `tls` option " +
+                '(`certificateVerification: "none"` skips every certificate check).',
             details,
         );
     }

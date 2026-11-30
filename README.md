@@ -91,14 +91,14 @@ new BrowsersmithHttpClient({
 });
 ```
 
-`tls` is a `TlsPolicy` (`{ certificateVerification?, certificatePolicy?, trustAnchors? }`) — the certificate-policy surface the underlying stack documents, in effect on every request the client sends: direct requests, redirect hops, and proxied tunnels alike. `certificateVerification` has three modes, plus absent:
+`tls` is a `TlsPolicy` (`{ certificateVerification?, certificatePolicy?, trustAnchors? }`) — the certificate-policy surface the underlying stack documents, in effect on every request the client sends: direct requests, redirect hops, and proxied tunnels alike. Verification is ON by default: with no `certificateVerification`, every TLS connection is verified Chrome-style against the platform's root store — the runtime's own system roots, which browsersmith's Node platform supplies via `platform.trust.rootStore()` — or against the anchors you supply. `certificateVerification` has three modes, plus absent:
 
-- **absent** (the default behaviour): hostname match and a signature-algorithm sweep always run; anchored path validation runs only when `trustAnchors` are supplied.
+- **absent** (the default): Chrome-style verification against the platform root store or the supplied anchors — hostname matching per Chrome 140, the signature-algorithm sweep, and anchored path validation with every sub-policy pinned at its Chrome value.
 - **`"none"`**: skips every certificate check.
-- **`"chrome"`**: full Chrome-style validation — hostname matching per Chrome 140, the signature-algorithm sweep, and anchored path validation with every sub-policy pinned at its Chrome value. Anchors come from the source order below; a non-empty `certificatePolicy` beside `"chrome"` is rejected by the TLS layer.
+- **`"chrome"`**: full Chrome-style validation — hostname matching per Chrome 140, the signature-algorithm sweep, and anchored path validation with every sub-policy pinned at its Chrome value. Anchors come from either source below; a non-empty `certificatePolicy` beside `"chrome"` is rejected by the TLS layer.
 - **`"custom"`**: the same engine as `"chrome"` with the same defaults, each sub-policy overridable through `certificatePolicy`.
 
-Anchors are raw DER root certificates as `Uint8Array`s, resolved from the source order, highest wins: `tls.certificatePolicy.trustAnchors` > `tls.trustAnchors` > the platform root store (`platform.trust.rootStore()` — browsersmith's Node platform ships the runtime's system store). Both verifying modes accept `tls.trustAnchors`; `"custom"` may instead carry them inside `certificatePolicy`. A verifying mode with no anchor source anywhere — no caller-supplied anchors and a platform without a root store — fails with the stack's typed `FetchConfigError` at client creation, before any I/O.
+Anchors are raw DER root certificates as `Uint8Array`s, taken from either `tls.certificatePolicy.trustAnchors` or `tls.trustAnchors` (setting both is a conflict the TLS layer rejects with its typed `TlsOptionsError`), else the platform root store (`platform.trust.rootStore()` — browsersmith's Node platform ships the runtime's own system roots, so the default verifies real origins with no caller configuration). Both verifying modes accept `tls.trustAnchors`; `"custom"` may instead carry them inside `certificatePolicy`. A verifying mode with no anchor source anywhere — no caller-supplied anchors and a platform without a root store — fails with the stack's typed `FetchConfigError` at client creation, before any I/O.
 
 What this package validates at construction, with a typed `InvalidTlsPolicyError` before any I/O: the keys of the `tls` object (a key outside the policy surface — fingerprint-owning fields like `profile`, cipher suites, ALPN — throws; those stay owned by the browser profile), the `certificateVerification` value, the anchor entries (each must be a non-empty raw-DER `Uint8Array`), and the `"none"`-beside-`trustAnchors` contradiction. Keys INSIDE `certificatePolicy` are not validated by this package: the TLS layer validates the KNOWN `CertificatePolicy` fields when the connection is dialed (a known field with a bad value fails the dial with a typed `TlsOptionsError`), while unknown keys inside `certificatePolicy` are ignored silently — pass only documented fields. The stored policy is a frozen copy: mutating the caller's object or buffers afterwards never changes what later connections verify.
 
@@ -206,9 +206,9 @@ How to read it: the browsersmith column must show the golden browser values (tha
 
 Zero native dependencies: the TLS stack is pure TypeScript over Node's crypto primitives.
 
-Floors track the **platform-v2 stack** (canonical `Clock`, optional `Platform`/engine injection from `@browsercore/contracts`, assembled by [browsersmith](https://github.com/jverneuer/browsersmith)): `browsersmith ^0.0.28`, `@browsercore/fetch ^0.2.36`, `@browsercore/transport ^0.2.14`.
+Floors track the **platform-v2 stack** (canonical `Clock`, optional `Platform`/engine injection from `@browsercore/contracts`, assembled by [browsersmith](https://github.com/jverneuer/browsersmith)): `browsersmith ^0.1.0`, `@browsercore/fetch ^0.3.0`, `@browsercore/transport ^0.2.14`.
 
-> **Dependency note:** the floor `browsersmith ^0.0.28` declares `@browsercore/cookies ^0.2.4` itself. This repo's `overrides` pins `@browsercore/cookies` to `^0.2.4` for its own install; the override is install-time only and never affects consumers.
+> **Dependency note:** the floor `browsersmith ^0.1.0` declares `@browsercore/cookies ^0.2.4` itself. This repo's `overrides` pins `@browsercore/cookies` to `^0.2.4` for its own install; the override is install-time only and never affects consumers.
 
 ## Position in BrowserCore
 
