@@ -205,9 +205,9 @@ How to read it: the browsersmith column must show the golden browser values (tha
 
 Zero native dependencies: the TLS stack is pure TypeScript over Node's crypto primitives.
 
-Floors track the **platform-v2 stack** (canonical `Clock`, optional `Platform`/engine injection from `@browsercore/contracts`, assembled by [browsersmith](https://github.com/jverneuer/browsersmith)): `browsersmith ^0.0.26`, `@browsercore/fetch ^0.2.32` (the first version with the `tls` policy surface), `@browsercore/transport ^0.2.10`.
+Floors track the **platform-v2 stack** (canonical `Clock`, optional `Platform`/engine injection from `@browsercore/contracts`, assembled by [browsersmith](https://github.com/jverneuer/browsersmith)): `browsersmith ^0.0.28`, `@browsercore/fetch ^0.2.36`, `@browsercore/transport ^0.2.14`.
 
-> **Dependency note:** the floor `browsersmith ^0.0.26` declares `@browsercore/cookies ^0.2.3` itself. This repo's `overrides` pins `@browsercore/cookies` to `^0.2.3` for its own install; the override is install-time only and never affects consumers.
+> **Dependency note:** the floor `browsersmith ^0.0.28` declares `@browsercore/cookies ^0.2.4` itself. This repo's `overrides` pins `@browsercore/cookies` to `^0.2.4` for its own install; the override is install-time only and never affects consumers.
 
 ## Position in BrowserCore
 
