@@ -21,10 +21,10 @@ import type { Transport } from "@browsercore/transport";
  *   browser hint — mirroring how ImpitHttpClient's `browser` option overrides
  *   session fingerprints.
  * - `"auto"` (the default) derives the profile per request from the session
- *   fingerprint's browser family (`fingerprint.browser`), falling back to
- *   `chrome-140` when the session carries no fingerprint. Chromium-based
- *   families the stack does not model (`edge`, `safari`) map onto the Chrome
- *   profile like impit maps them onto Chrome.
+ *   fingerprint's browser family (`fingerprint.browser`): `firefox` →
+ *   `firefox-128`, `safari` → `safari-18` (the native Safari profile), and
+ *   `chrome`, `edge`, unknown families, and fingerprint-less requests →
+ *   `chrome-140`.
  */
 export type ProfileSelection = ProfileId | "auto";
 

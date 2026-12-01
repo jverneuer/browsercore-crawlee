@@ -14,10 +14,12 @@
  * - `proxyUrl` → `parseProxyUrl` (`http`/`socks5`/`socks5h`; an `https` proxy
  *   scheme is a typed `ProxyConfigError` naming the scheme — the same
  *   limitation @browsercore/proxy documents).
- * - `fingerprint.browser` → profile: `firefox` → `firefox-128`,
- *   `chrome`/`edge`/`safari` → `chrome-140` (impit collapses Chromium-based
- *   families onto Chrome too); a client-level explicit `profile` wins, and
- *   fingerprint-less requests default to `chrome-140`.
+ * - `fingerprint.browser` → profile: `firefox` → `firefox-128`, `safari` →
+ *   `safari-18` (browsersmith models Safari natively); `chrome`, `edge`,
+ *   unknown families, and fingerprint-less requests → `chrome-140`. A
+ *   client-level explicit `profile` wins over every hint. (ImpitHttpClient
+ *   models only Chrome and Firefox, so it sends a Chrome profile for
+ *   `safari` too; this adapter has a native Safari profile to send instead.)
  * - `cookieJar` → not forwarded (Crawlee's async jar and browsersmith's sync
  *   jar are incompatible objects); cookies interchange as HTTP headers —
  *   request cookies arrive on the header from Crawlee's session, and the

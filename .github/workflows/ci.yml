@@ -1,11 +1,10 @@
-# Self-contained CI for browsercore-proxy.
+# Self-contained CI for browsercore-crawlee.
 #
 # Publishes via npm OIDC trusted publishing from THIS repo's own workflow
-# (registration: jverneuer/browsercore-proxy, workflow ci.yml, environment CI)
-# rather than through browsercore-dev's reusable workflow. The 2026-11-16
-# proxy 0.1.1 publish E404'd through the reusable indirection while the
-# identical self-contained shape validated on @browsercore/dev the same day;
-# inlining removes the ambiguity. Steps mirror reusable-ci.yml verbatim.
+# (registration: jverneuer/browsercore-crawlee, workflow ci.yml, environment CI)
+# rather than through browsercore-dev's reusable workflow. It runs a live
+# fingerprint parity gate after the unit suite, which the reusable workflow
+# does not.
 name: CI
 
 on:
